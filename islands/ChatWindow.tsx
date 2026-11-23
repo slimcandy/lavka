@@ -25,6 +25,8 @@ export default function ChatWindow() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [thinking, setThinking] = useState(false);
+  const [pendingMsg, setPendingMsg] = useState<Message | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -51,7 +53,7 @@ export default function ChatWindow() {
   // Scroll to bottom on new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, loading]);
+  }, [messages, loading, pendingMsg, thinking]);
 
   function handleClose() {
     setOpen(false);
@@ -74,10 +76,12 @@ export default function ChatWindow() {
     setInput("");
     setLoading(true);
     setError("");
+    setThinking(false);
+    setPendingMsg(null);
 
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 65_000);
+      const timeoutId = setTimeout(() => controller.abort(), 130_000);
 
       const res = await fetch("/api/chat", {
         method: "POST",
@@ -87,24 +91,91 @@ export default function ChatWindow() {
       });
       clearTimeout(timeoutId);
 
-      const data = await res.json();
-
       if (!res.ok) {
+        const data = await res.json();
         setError(data.error || "Ошибка помощника");
         return;
       }
 
-      const assistantMsg: Message = {
-        role: "assistant",
-        content: data.reply,
-        cart: data.cart,
-        cartError: data.cartError,
-        added: false,
-      };
-      setMessages((prev) => [...prev, assistantMsg]);
+      // Read SSE stream
+      const reader = res.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      let assistantContent = "";
+
+      while (true) {
+        const { done: streamDone, value } = await reader.read();
+        if (streamDone) break;
+
+        buffer += decoder.decode(value, { stream: true });
+
+        // Split on double newlines (each SSE message ends with \n\n)
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() || "";
+
+        for (const part of parts) {
+          const trimmedPart = part.trim();
+          if (!trimmedPart) continue;
+
+          let eventType = "";
+          let dataStr = "";
+          for (const line of trimmedPart.split("\n")) {
+            if (line.startsWith("event: ")) {
+              eventType = line.slice(7);
+            } else if (line.startsWith("data: ")) {
+              dataStr = line.slice(6);
+            }
+          }
+
+          if (!eventType || !dataStr) continue;
+
+          const data = JSON.parse(dataStr);
+
+          switch (eventType) {
+            case "thinking":
+              setThinking(true);
+              break;
+            case "text":
+              setThinking(false);
+              assistantContent += data.delta;
+              setPendingMsg((prev) => {
+                if (prev) {
+                  return { ...prev, content: assistantContent };
+                } else {
+                  return {
+                    role: "assistant" as const,
+                    content: data.delta,
+                    added: false,
+                  };
+                }
+              });
+              break;
+            case "done": {
+              setPendingMsg(null);
+              setThinking(false);
+              const doneMsg: Message = {
+                role: "assistant",
+                content: data.reply,
+                cart: data.cart,
+                cartError: data.cartError,
+                added: false,
+              };
+              setMessages((prev) => [...prev, doneMsg]);
+              break;
+            }
+            case "error":
+              setPendingMsg(null);
+              setThinking(false);
+              setError(data.error || "Ошибка помощника");
+              break;
+          }
+        }
+      }
     } catch {
       setError("Помощник не успел ответить");
     } finally {
+      setThinking(false);
+      setPendingMsg(null);
       setLoading(false);
     }
   }
@@ -218,7 +289,19 @@ export default function ChatWindow() {
                   )}
                 </div>
               ))}
-              {loading && (
+              {pendingMsg && (
+                <div class="text-left text-sm">
+                  <span class="inline-block max-w-[80%] px-3 py-2 rounded-lg bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100 whitespace-pre-wrap">
+                    {pendingMsg.content}
+                  </span>
+                </div>
+              )}
+              {thinking && (
+                <div class="text-left text-sm text-gray-500 dark:text-gray-400">
+                  Собираю корзину…
+                </div>
+              )}
+              {loading && !thinking && !pendingMsg && (
                 <div class="text-left text-sm text-gray-500 dark:text-gray-400">
                   Помощник печатает…
                 </div>

@@ -3,7 +3,6 @@ import { z } from "zod";
 import { chatDeps } from "../../lib/chat.ts";
 import { catalogText } from "../../lib/catalog.ts";
 import { parseCartReply } from "../../lib/cart-reply.ts";
-import type { CartItem } from "../../lib/cart.ts";
 
 // Валидация тела запроса
 const chatSchema = z.object({
@@ -59,74 +58,107 @@ export const handler = define.handlers({
     }
 
     // Создание клиента и запрос
-    try {
-      const client = chatDeps.createClient(baseUrl, apiKey);
+    const encoder = new TextEncoder();
+    const bodyStream = new ReadableStream({
+      async start(controller) {
+        const send = (event: string, data: unknown) =>
+          controller.enqueue(
+            encoder.encode(
+              `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`,
+            ),
+          );
 
-      const result = await client.messages.create({
-        model,
-        max_tokens: 4096,
-        thinking: { type: "disabled" },
-        system: [
-          "Вы помощник магазина продуктов «Лавка».",
-          "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
-          "",
-          "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
-          'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
-          "",
-          "Каталог (id | название | фасовка | цена | остаток):",
-          "",
-          catalogText(chatDeps.loadProducts()),
-        ].join("\n"),
-        messages: parsed.data.messages,
-      });
+        const client = chatDeps.createClient(baseUrl, apiKey);
 
-      const textBlocks = result.content
-        .filter((block: { type: string }) => block.type === "text")
-        .map((block) => (block as { type: "text"; text: string }).text);
-      const joinedText = textBlocks.join("\n");
+        const stream = client.messages.stream({
+          model,
+          max_tokens: 8192,
+          thinking: { type: "adaptive" },
+          system: [
+            "Вы помощник магазина продуктов «Лавка».",
+            "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
+            "",
+            "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
+            'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
+            "",
+            "Каталог (id | название | фасовка | цена | остаток):",
+            "",
+            catalogText(chatDeps.loadProducts()),
+          ].join("\n"),
+          messages: parsed.data.messages,
+        });
 
-      if (!joinedText) {
-        return new Response(
-          JSON.stringify({ error: "Помощник не ответил" }),
-          { status: 502, headers: { "Content-Type": "application/json" } },
-        );
-      }
+        let full = "";
+        let sent = 0;
+        let thinkingSent = false;
 
-      const products = chatDeps.loadProducts();
-      const cartResult = parseCartReply(joinedText, products);
-      const response:
-        & { reply: string }
-        & ({ cart: CartItem[] } | { cartError: string }) = "cart" in cartResult
-          ? { reply: cartResult.reply, cart: cartResult.cart }
-          : { reply: cartResult.reply, cartError: cartResult.cartError };
+        stream.on("thinking", () => {
+          if (!thinkingSent) {
+            send("thinking", {});
+            thinkingSent = true;
+          }
+        });
 
-      return new Response(
-        JSON.stringify(response),
-        { status: 200, headers: { "Content-Type": "application/json" } },
-      );
-    } catch (err) {
-      if (
-        err instanceof Error && err.name === "AbortError" ||
-        err instanceof Error && err.message.includes("timeout")
-      ) {
-        return new Response(
-          JSON.stringify({ error: "Помощник не успел ответить" }),
-          { status: 504, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      if (
-        err instanceof Error && err.message.includes("504") ||
-        err instanceof Error && err.message.includes("ETIMEDOUT")
-      ) {
-        return new Response(
-          JSON.stringify({ error: "Помощник не успел ответить" }),
-          { status: 504, headers: { "Content-Type": "application/json" } },
-        );
-      }
-      return new Response(
-        JSON.stringify({ error: "Помощник недоступен" }),
-        { status: 502, headers: { "Content-Type": "application/json" } },
-      );
-    }
+        stream.on("text", (piece: string) => {
+          full += piece;
+          const marker = full.indexOf("КОРЗИНА:");
+          const end = marker === -1 ? full.length - 7 : marker;
+          if (end > sent) {
+            send("text", { delta: full.slice(sent, end) });
+            sent = end;
+          }
+        });
+
+        try {
+          const message = await stream.finalMessage();
+          const textBlocks = message.content
+            .filter((block: { type: string }) => block.type === "text")
+            .map(
+              (block) => (block as { type: "text"; text: string }).text,
+            );
+          const joinedText = textBlocks.join("\n");
+
+          if (!joinedText) {
+            send("error", {
+              error: "Помощник не ответил",
+            });
+          } else {
+            const products = chatDeps.loadProducts();
+            const cartResult = parseCartReply(joinedText, products);
+            if ("cart" in cartResult) {
+              send("done", {
+                reply: cartResult.reply,
+                cart: cartResult.cart,
+              });
+            } else {
+              send("done", {
+                reply: cartResult.reply,
+                cartError: cartResult.cartError,
+              });
+            }
+          }
+        } catch (err) {
+          let errorMsg: string;
+          if (
+            err instanceof Error &&
+            err.message.includes("timeout")
+          ) {
+            errorMsg = "Помощник не успел ответить";
+          } else {
+            errorMsg = "Помощник недоступен";
+          }
+          send("error", { error: errorMsg });
+        } finally {
+          controller.close();
+        }
+      },
+    });
+
+    return new Response(bodyStream, {
+      headers: {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+      },
+    });
   },
 });
