@@ -1,6 +1,6 @@
 import { define } from "../../utils.ts";
 import { z } from "zod";
-import { chatDeps } from "../../lib/chat.ts";
+import { chatDeps, MAX_PROMPT_TOKENS } from "../../lib/chat.ts";
 import { catalogText } from "../../lib/catalog.ts";
 import { parseCartReply } from "../../lib/cart-reply.ts";
 
@@ -58,6 +58,41 @@ export const handler = define.handlers({
     }
 
     // Создание клиента и запрос
+    const client = chatDeps.createClient(baseUrl, apiKey);
+
+    const system = [
+      "Вы помощник магазина продуктов «Лавка».",
+      "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
+      "",
+      "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
+      'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
+      "",
+      "Каталог (id | название | фасовка | цена | остаток):",
+      "",
+      catalogText(chatDeps.loadProducts()),
+    ].join("\n");
+
+    try {
+      const tokenCount = await client.messages.countTokens({
+        model,
+        system,
+        messages: parsed.data.messages,
+      });
+      if (tokenCount.input_tokens > MAX_PROMPT_TOKENS) {
+        return new Response(
+          JSON.stringify({
+            error: "Разговор слишком длинный. Начните новый.",
+          }),
+          { status: 413, headers: { "Content-Type": "application/json" } },
+        );
+      }
+    } catch {
+      return new Response(
+        JSON.stringify({ error: "Помощник недоступен" }),
+        { status: 502, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     const encoder = new TextEncoder();
     const bodyStream = new ReadableStream({
       async start(controller) {
@@ -68,23 +103,11 @@ export const handler = define.handlers({
             ),
           );
 
-        const client = chatDeps.createClient(baseUrl, apiKey);
-
         const stream = client.messages.stream({
           model,
           max_tokens: 8192,
           thinking: { type: "adaptive" },
-          system: [
-            "Вы помощник магазина продуктов «Лавка».",
-            "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
-            "",
-            "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
-            'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
-            "",
-            "Каталог (id | название | фасовка | цена | остаток):",
-            "",
-            catalogText(chatDeps.loadProducts()),
-          ].join("\n"),
+          system,
           messages: parsed.data.messages,
         });
 

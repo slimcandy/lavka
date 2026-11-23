@@ -27,6 +27,7 @@ export default function ChatWindow() {
   const [error, setError] = useState("");
   const [thinking, setThinking] = useState(false);
   const [pendingMsg, setPendingMsg] = useState<Message | null>(null);
+  const [tooLong, setTooLong] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -78,6 +79,7 @@ export default function ChatWindow() {
     setError("");
     setThinking(false);
     setPendingMsg(null);
+    setTooLong(false);
 
     try {
       const controller = new AbortController();
@@ -93,7 +95,12 @@ export default function ChatWindow() {
 
       if (!res.ok) {
         const data = await res.json();
-        setError(data.error || "Ошибка помощника");
+        if (res.status === 413) {
+          setError(data.error || "Разговор слишком длинный. Начните новый.");
+          setTooLong(true);
+        } else {
+          setError(data.error || "Ошибка помощника");
+        }
         return;
       }
 
@@ -301,7 +308,7 @@ export default function ChatWindow() {
                   Собираю корзину…
                 </div>
               )}
-              {loading && !thinking && !pendingMsg && (
+              {loading && !thinking && !pendingMsg && !tooLong && (
                 <div class="text-left text-sm text-gray-500 dark:text-gray-400">
                   Помощник печатает…
                 </div>
@@ -309,6 +316,23 @@ export default function ChatWindow() {
               {error && (
                 <div class="text-left text-sm text-red-600 dark:text-red-400">
                   {error}
+                  {tooLong && (
+                    <button
+                      type="button"
+                      data-testid="chat-restart"
+                      class="ml-2 text-red-600 dark:text-red-400 underline hover:text-red-800 dark:hover:text-red-300"
+                      onClick={() => {
+                        setMessages([]);
+                        setInput("");
+                        setError("");
+                        setThinking(false);
+                        setPendingMsg(null);
+                        setTooLong(false);
+                      }}
+                    >
+                      Начать заново
+                    </button>
+                  )}
                 </div>
               )}
               <div ref={messagesEndRef} />
