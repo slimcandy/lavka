@@ -2,6 +2,8 @@ import { define } from "../../utils.ts";
 import { z } from "zod";
 import { chatDeps } from "../../lib/chat.ts";
 import { catalogText } from "../../lib/catalog.ts";
+import { parseCartReply } from "../../lib/cart-reply.ts";
+import type { CartItem } from "../../lib/cart.ts";
 
 // Валидация тела запроса
 const chatSchema = z.object({
@@ -68,6 +70,9 @@ export const handler = define.handlers({
           "Вы помощник магазина продуктов «Лавка».",
           "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
           "",
+          "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
+          'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
+          "",
           "Каталог (id | название | фасовка | цена | остаток):",
           "",
           catalogText(chatDeps.loadProducts()),
@@ -78,25 +83,25 @@ export const handler = define.handlers({
       const textBlocks = result.content
         .filter((block: { type: string }) => block.type === "text")
         .map((block) => (block as { type: "text"; text: string }).text);
-      const reply = textBlocks.join("\n");
+      const joinedText = textBlocks.join("\n");
 
-      if (!reply) {
+      if (!joinedText) {
         return new Response(
           JSON.stringify({ error: "Помощник не ответил" }),
           { status: 502, headers: { "Content-Type": "application/json" } },
         );
       }
 
-      // Проверка на max_tokens
-      if (result.stop_reason === "max_tokens") {
-        return new Response(
-          JSON.stringify({ reply }),
-          { status: 200, headers: { "Content-Type": "application/json" } },
-        );
-      }
+      const products = chatDeps.loadProducts();
+      const cartResult = parseCartReply(joinedText, products);
+      const response:
+        & { reply: string }
+        & ({ cart: CartItem[] } | { cartError: string }) = "cart" in cartResult
+          ? { reply: cartResult.reply, cart: cartResult.cart }
+          : { reply: cartResult.reply, cartError: cartResult.cartError };
 
       return new Response(
-        JSON.stringify({ reply }),
+        JSON.stringify(response),
         { status: 200, headers: { "Content-Type": "application/json" } },
       );
     } catch (err) {

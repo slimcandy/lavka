@@ -1,9 +1,22 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { ChatBubbleIcon, PaperPlaneIcon, XIcon } from "../components/icons.tsx";
+import { cartSignal } from "../islands/cart-store.ts";
+import { addItems } from "../lib/cart.ts";
+import { formatPrice } from "../lib/utils.ts";
 
 interface Message {
   role: "user" | "assistant";
   content: string;
+  cart?: CartItem[];
+  cartError?: string;
+  added?: boolean;
+}
+
+interface CartItem {
+  productId: string;
+  name: string;
+  priceKopecks: number;
+  quantity: number;
 }
 
 export default function ChatWindow() {
@@ -81,13 +94,30 @@ export default function ChatWindow() {
         return;
       }
 
-      const assistantMsg: Message = { role: "assistant", content: data.reply };
+      const assistantMsg: Message = {
+        role: "assistant",
+        content: data.reply,
+        cart: data.cart,
+        cartError: data.cartError,
+        added: false,
+      };
       setMessages((prev) => [...prev, assistantMsg]);
     } catch {
       setError("Помощник не успел ответить");
     } finally {
       setLoading(false);
     }
+  }
+
+  function handleAddCart(msg: Message) {
+    if (!msg.cart) return;
+    const newCart = addItems(cartSignal.value, msg.cart);
+    cartSignal.value = newCart;
+    setMessages((prev) =>
+      prev.map((m, i) =>
+        i === prev.findIndex((p) => p === msg) ? { ...m, added: true } : m
+      )
+    );
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -148,7 +178,7 @@ export default function ChatWindow() {
                   }`}
                 >
                   <span
-                    class={`inline-block max-w-[80%] px-3 py-2 rounded-lg ${
+                    class={`inline-block max-w-[80%] px-3 py-2 rounded-lg whitespace-pre-wrap ${
                       msg.role === "user"
                         ? "bg-emerald-700 text-white"
                         : "bg-gray-100 text-gray-900 dark:bg-gray-800 dark:text-gray-100"
@@ -156,6 +186,36 @@ export default function ChatWindow() {
                   >
                     {msg.content}
                   </span>
+                  {msg.role === "assistant" && msg.cart && (
+                    <div class="mt-2 text-left">
+                      <ul class="text-sm text-gray-700 dark:text-gray-300 space-y-1">
+                        {msg.cart.map((item) => (
+                          <li key={item.productId}>
+                            {item.name} × {item.quantity} —{" "}
+                            {formatPrice(item.priceKopecks * item.quantity)}
+                          </li>
+                        ))}
+                      </ul>
+                      <button
+                        type="button"
+                        data-testid="chat-add-cart"
+                        class={`mt-2 inline-flex items-center px-3 py-1.5 text-sm font-medium rounded-lg ${
+                          msg.added
+                            ? "bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300 cursor-default"
+                            : "bg-emerald-700 text-white hover:bg-emerald-800"
+                        }`}
+                        disabled={msg.added}
+                        onClick={() => handleAddCart(msg)}
+                      >
+                        {msg.added ? "В корзине ✓" : "Положить в корзину"}
+                      </button>
+                    </div>
+                  )}
+                  {msg.role === "assistant" && msg.cartError && (
+                    <div class="mt-2 text-sm text-gray-500 dark:text-gray-400">
+                      Корзину собрать не получилось, уточните запрос.
+                    </div>
+                  )}
                 </div>
               ))}
               {loading && (

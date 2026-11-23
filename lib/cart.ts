@@ -64,3 +64,24 @@ export function totalKopecks(cart: CartItem[]): number {
 export function totalItems(cart: CartItem[]): number {
   return cart.reduce((sum, item) => sum + item.quantity, 0);
 }
+
+// Добавить товары в корзину: увеличивает количество у существующих, добавляет новые
+export function addItems(
+  cart: CartItem[],
+  items: CartItem[],
+): CartItem[] {
+  let result = cart;
+  for (const item of items) {
+    const existing = result.find((i) => i.productId === item.productId);
+    if (existing) {
+      result = result.map((i) =>
+        i.productId === item.productId
+          ? { ...i, quantity: i.quantity + item.quantity }
+          : i
+      );
+    } else {
+      result = [...result, { ...item }];
+    }
+  }
+  return result;
+}

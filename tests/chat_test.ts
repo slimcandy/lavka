@@ -468,6 +468,93 @@ describe("chat API", () => {
 
     assert.ok(seen);
     assert.ok(seen!.system.includes("beetroot | Свёкла"));
+    assert.strictEqual(
+      (seen!.system.match(/Собирайте ответ только/g) || []).length,
+      1,
+    );
+    assert.ok(seen!.system.includes("КОРЗИНА:"));
+    assert.ok(!seen!.system.includes("…"));
+
+    chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
+    if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
+    else Deno.env.delete("LAVKA_BASE_URL");
+    if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
+    else Deno.env.delete("LAVKA_MODEL");
+    if (origKey) Deno.env.set("LAVKA_API_KEY", origKey);
+    else Deno.env.delete("LAVKA_API_KEY");
+  });
+
+  it("картинка с корзиной → 200 с reply и cart", async () => {
+    const origCreate = chatModule.chatDeps.createClient;
+    chatModule.chatDeps.createClient = () =>
+      ({
+        messages: {
+          create: () => ({
+            content: [
+              {
+                type: "text",
+                text:
+                  'Вот корзина.\nКОРЗИНА:\n[{"id":"beetroot","количество":1}]',
+              },
+            ],
+            stop_reason: "end_turn" as const,
+          }),
+        },
+      }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
+
+    const origBase = Deno.env.get("LAVKA_BASE_URL");
+    const origModel = Deno.env.get("LAVKA_MODEL");
+    const origKey = Deno.env.get("LAVKA_API_KEY");
+
+    Deno.env.set("LAVKA_BASE_URL", "http://localhost:11434/v1");
+    Deno.env.set("LAVKA_MODEL", "test-model");
+    Deno.env.set("LAVKA_API_KEY", "test-key");
+
+    const req = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Тест" }] }),
+    });
+
+    const ctx = {
+      req,
+      params: {},
+      url: new URL("http://localhost/api/chat"),
+      next: () => new Response(),
+      state: {},
+    } as never;
+
+    const { handler } = await import("../routes/api/chat.ts");
+    const postHandler = handler.POST;
+    const res = await postHandler(ctx);
+    const data = await res.json();
+
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(data.reply, "Вот корзина.");
+    assert.strictEqual(data.cart!.length, 1);
+    assert.strictEqual(data.cart![0].productId, "beetroot");
+    assert.strictEqual(data.cart![0].name, "Свёкла");
+    assert.strictEqual(data.cart![0].priceKopecks, 5900);
+    assert.strictEqual(data.cart![0].quantity, 1);
 
     chatModule.chatDeps.createClient = origCreate;
     chatModule.chatDeps.loadProducts = origLoad;
