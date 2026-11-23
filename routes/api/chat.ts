@@ -1,6 +1,7 @@
 import { define } from "../../utils.ts";
 import { z } from "zod";
 import { chatDeps } from "../../lib/chat.ts";
+import { catalogText } from "../../lib/catalog.ts";
 
 // Валидация тела запроса
 const chatSchema = z.object({
@@ -63,8 +64,14 @@ export const handler = define.handlers({
         model,
         max_tokens: 4096,
         thinking: { type: "disabled" },
-        system:
-          "Вы помощник магазина продуктов «Лавка». Отвечайте кратко и по-русски.",
+        system: [
+          "Вы помощник магазина продуктов «Лавка».",
+          "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
+          "",
+          "Каталог (id | название | фасовка | цена | остаток):",
+          "",
+          catalogText(chatDeps.loadProducts()),
+        ].join("\n"),
         messages: parsed.data.messages,
       });
 

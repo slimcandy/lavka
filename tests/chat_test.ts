@@ -20,7 +20,24 @@ describe("chat API", () => {
     const origCreate = chatModule.chatDeps.createClient;
     chatModule.chatDeps.createClient = () => fake as never;
 
-    // Сохраним оригинальные переменные
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
+
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
     const origKey = Deno.env.get("LAVKA_API_KEY");
@@ -29,7 +46,6 @@ describe("chat API", () => {
     Deno.env.set("LAVKA_MODEL", "test-model");
     Deno.env.set("LAVKA_API_KEY", "test-key");
 
-    // Создаём фейковый контекст
     const req = new Request("http://localhost/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -44,7 +60,6 @@ describe("chat API", () => {
       state: {},
     } as never;
 
-    // Импортируем хендлер динамически
     const { handler } = await import("../routes/api/chat.ts");
     const postHandler = handler.POST;
     const res = await postHandler(ctx);
@@ -53,8 +68,8 @@ describe("chat API", () => {
     assert.strictEqual(res.status, 200);
     assert.strictEqual(data.reply, "Привет!");
 
-    // Восстанавливаем
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     else Deno.env.delete("LAVKA_BASE_URL");
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
@@ -74,6 +89,24 @@ describe("chat API", () => {
           }),
         },
       }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
 
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
@@ -106,6 +139,7 @@ describe("chat API", () => {
     assert.strictEqual(data.reply, "Короткий ответ");
 
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     else Deno.env.delete("LAVKA_BASE_URL");
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
@@ -125,6 +159,24 @@ describe("chat API", () => {
           }),
         },
       }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
 
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
@@ -157,6 +209,7 @@ describe("chat API", () => {
     assert.strictEqual(data.error, "Помощник не ответил");
 
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     else Deno.env.delete("LAVKA_BASE_URL");
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
@@ -175,6 +228,24 @@ describe("chat API", () => {
           },
         },
       }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
 
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
@@ -207,6 +278,7 @@ describe("chat API", () => {
     assert.strictEqual(data.error, "Помощник не успел ответить");
 
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     else Deno.env.delete("LAVKA_BASE_URL");
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
@@ -218,6 +290,24 @@ describe("chat API", () => {
   it("невалидное тело → 400", async () => {
     const origCreate = chatModule.chatDeps.createClient;
     chatModule.chatDeps.createClient = () => fake as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
 
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
@@ -248,6 +338,7 @@ describe("chat API", () => {
     assert.strictEqual(res.status, 400);
 
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     else Deno.env.delete("LAVKA_BASE_URL");
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
@@ -259,6 +350,24 @@ describe("chat API", () => {
   it("отсутствуют переменные окружения → 503", async () => {
     const origCreate = chatModule.chatDeps.createClient;
     chatModule.chatDeps.createClient = () => fake as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
 
     const origBase = Deno.env.get("LAVKA_BASE_URL");
     const origModel = Deno.env.get("LAVKA_MODEL");
@@ -291,8 +400,82 @@ describe("chat API", () => {
     assert.ok(data.error.includes("не настроен"));
 
     chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
     if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
     if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
     if (origKey) Deno.env.set("LAVKA_API_KEY", origKey);
+  });
+
+  it("system содержит каталог", async () => {
+    let seen: { system: string } | undefined;
+    const origCreate = chatModule.chatDeps.createClient;
+    chatModule.chatDeps.createClient = () =>
+      ({
+        messages: {
+          create: (params: { system: string }) => {
+            seen = params;
+            return {
+              content: [{ type: "text", text: "Ответ" }],
+              stop_reason: "end_turn" as const,
+            };
+          },
+        },
+      }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
+
+    const origBase = Deno.env.get("LAVKA_BASE_URL");
+    const origModel = Deno.env.get("LAVKA_MODEL");
+    const origKey = Deno.env.get("LAVKA_API_KEY");
+
+    Deno.env.set("LAVKA_BASE_URL", "http://localhost:11434/v1");
+    Deno.env.set("LAVKA_MODEL", "test-model");
+    Deno.env.set("LAVKA_API_KEY", "test-key");
+
+    const req = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Тест" }] }),
+    });
+
+    const ctx = {
+      req,
+      params: {},
+      url: new URL("http://localhost/api/chat"),
+      next: () => new Response(),
+      state: {},
+    } as never;
+
+    const { handler } = await import("../routes/api/chat.ts");
+    const postHandler = handler.POST;
+    await postHandler(ctx);
+
+    assert.ok(seen);
+    assert.ok(seen!.system.includes("beetroot | Свёкла"));
+
+    chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
+    if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
+    else Deno.env.delete("LAVKA_BASE_URL");
+    if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
+    else Deno.env.delete("LAVKA_MODEL");
+    if (origKey) Deno.env.set("LAVKA_API_KEY", origKey);
+    else Deno.env.delete("LAVKA_API_KEY");
   });
 });

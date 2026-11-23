@@ -1,4 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
+import { loadProducts } from "./catalog.ts";
 
 // Фабрика клиента Anthropic для удобной замены в тестах
 export function createClient(baseURL: string, apiKey: string): Anthropic {
@@ -6,4 +7,4 @@ export function createClient(baseURL: string, apiKey: string): Anthropic {
 }
 
 // Экспорт для замены в тестах
-export const chatDeps = { createClient };
+export const chatDeps = { createClient, loadProducts };
