@@ -33,11 +33,6 @@ export function loadProducts(): Product[] {
 
 export function catalogText(products: Product[]): string {
   return products
-    .map(
-      (p) =>
-        `${p.id} | ${p.name} | ${p.unit} | ${
-          p.priceKopecks / 100
-        } ₽ | остаток ${p.stock}`,
-    )
+    .map((p) => `${p.id} | ${p.name} | ${p.unit} | ${p.priceKopecks / 100} ₽`)
     .join("\n");
 }

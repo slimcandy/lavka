@@ -484,13 +484,13 @@ describe("chat API", () => {
   });
 
   it("system содержит каталог", async () => {
-    let seen: { system: string } | undefined;
+    let seen: { system: unknown[] } | undefined;
     const origCreate = chatModule.chatDeps.createClient;
     chatModule.chatDeps.createClient = () =>
       ({
         messages: {
           countTokens: () => Promise.resolve({ input_tokens: 100 }),
-          stream: (params: { system: string }) => {
+          stream: (params: { system: unknown[] }) => {
             seen = params;
             return fakeStream(["Ответ"]);
           },
@@ -542,13 +542,23 @@ describe("chat API", () => {
     await postHandler(ctx);
 
     assert.ok(seen);
-    assert.ok(seen!.system.includes("beetroot | Свёкла"));
+    assert.ok(Array.isArray(seen!.system));
+    assert.strictEqual(seen!.system.length, 1);
+    const block = seen!.system[0] as {
+      type: string;
+      text: string;
+      cache_control: { type: string };
+    };
+    assert.strictEqual(block.type, "text");
+    assert.strictEqual(block.cache_control.type, "ephemeral");
+    assert.ok(block.text.includes("beetroot | Свёкла"));
     assert.strictEqual(
-      (seen!.system.match(/Собирайте ответ только/g) || []).length,
+      (block.text.match(/Собирайте ответ только/g) || []).length,
       1,
     );
-    assert.ok(seen!.system.includes("КОРЗИНА:"));
-    assert.ok(!seen!.system.includes("…"));
+    assert.ok(block.text.includes("КОРЗИНА:"));
+    assert.ok(!block.text.includes("…"));
+    assert.ok(block.text.startsWith("Вы помощник магазина продуктов «Лавка»."));
 
     chatModule.chatDeps.createClient = origCreate;
     chatModule.chatDeps.loadProducts = origLoad;
@@ -936,6 +946,92 @@ describe("chat API", () => {
     assert.strictEqual(res.status, 413);
     assert.strictEqual(data.error, "Разговор слишком длинный. Начните новый.");
     assert.strictEqual(streamCalled, false);
+
+    chatModule.chatDeps.createClient = origCreate;
+    chatModule.chatDeps.loadProducts = origLoad;
+    if (origBase) Deno.env.set("LAVKA_BASE_URL", origBase);
+    else Deno.env.delete("LAVKA_BASE_URL");
+    if (origModel) Deno.env.set("LAVKA_MODEL", origModel);
+    else Deno.env.delete("LAVKA_MODEL");
+    if (origKey) Deno.env.set("LAVKA_API_KEY", origKey);
+    else Deno.env.delete("LAVKA_API_KEY");
+  });
+
+  it("two requests → identical system text", async () => {
+    const texts: string[] = [];
+    const origCreate = chatModule.chatDeps.createClient;
+    chatModule.chatDeps.createClient = () =>
+      ({
+        messages: {
+          countTokens: () => Promise.resolve({ input_tokens: 100 }),
+          stream: (params: { system: unknown[] }) => {
+            const block = params.system[0] as { text: string };
+            texts.push(block.text);
+            return fakeStream(["Ответ"]);
+          },
+        },
+      }) as never;
+
+    const origLoad = chatModule.chatDeps.loadProducts;
+    chatModule.chatDeps.loadProducts = () => [
+      {
+        id: "beetroot",
+        name: "Свёкла",
+        unit: "1 кг",
+        priceKopecks: 5900,
+        stock: 40,
+      },
+      {
+        id: "cabbage",
+        name: "Капуста",
+        unit: "1 кг",
+        priceKopecks: 3900,
+        stock: 30,
+      },
+    ];
+
+    const origBase = Deno.env.get("LAVKA_BASE_URL");
+    const origModel = Deno.env.get("LAVKA_MODEL");
+    const origKey = Deno.env.get("LAVKA_API_KEY");
+
+    Deno.env.set("LAVKA_BASE_URL", "http://localhost:11434/v1");
+    Deno.env.set("LAVKA_MODEL", "test-model");
+    Deno.env.set("LAVKA_API_KEY", "test-key");
+
+    const req1 = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Первый" }] }),
+    });
+    const req2 = new Request("http://localhost/api/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Второй" }] }),
+    });
+
+    const { handler } = await import("../routes/api/chat.ts");
+    const postHandler = handler.POST;
+
+    const ctx1 = {
+      req: req1,
+      params: {},
+      url: new URL("http://localhost/api/chat"),
+      next: () => new Response(),
+      state: {},
+    } as never;
+    await postHandler(ctx1);
+
+    const ctx2 = {
+      req: req2,
+      params: {},
+      url: new URL("http://localhost/api/chat"),
+      next: () => new Response(),
+      state: {},
+    } as never;
+    await postHandler(ctx2);
+
+    assert.strictEqual(texts.length, 2);
+    assert.strictEqual(texts[0], texts[1]);
 
     chatModule.chatDeps.createClient = origCreate;
     chatModule.chatDeps.loadProducts = origLoad;

@@ -1,8 +1,19 @@
 import { define } from "../../utils.ts";
 import { z } from "zod";
+import type { Anthropic } from "@anthropic-ai/sdk";
 import { chatDeps, MAX_PROMPT_TOKENS } from "../../lib/chat.ts";
 import { catalogText } from "../../lib/catalog.ts";
 import { parseCartReply } from "../../lib/cart-reply.ts";
+
+const SYSTEM_RULES = [
+  "Вы помощник магазина продуктов «Лавка».",
+  "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
+  "",
+  "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
+  'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
+  "",
+  "Каталог (id | название | фасовка | цена):",
+].join("\n");
 
 // Валидация тела запроса
 const chatSchema = z.object({
@@ -60,17 +71,11 @@ export const handler = define.handlers({
     // Создание клиента и запрос
     const client = chatDeps.createClient(baseUrl, apiKey);
 
-    const system = [
-      "Вы помощник магазина продуктов «Лавка».",
-      "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
-      "",
-      "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
-      'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
-      "",
-      "Каталог (id | название | фасовка | цена | остаток):",
-      "",
-      catalogText(chatDeps.loadProducts()),
-    ].join("\n");
+    const system: Anthropic.TextBlockParam[] = [{
+      type: "text",
+      text: SYSTEM_RULES + "\n\n" + catalogText(chatDeps.loadProducts()),
+      cache_control: { type: "ephemeral" },
+    }];
 
     try {
       const tokenCount = await client.messages.countTokens({
@@ -134,6 +139,15 @@ export const handler = define.handlers({
 
         try {
           const message = await stream.finalMessage();
+          const usage = message.usage ?? {};
+          const totalInput = (usage.input_tokens ?? 0) +
+            (usage.cache_creation_input_tokens ?? 0) +
+            (usage.cache_read_input_tokens ?? 0);
+          console.log(
+            `[chat] prompt=${totalInput} cached=${
+              usage.cache_read_input_tokens ?? 0
+            } output=${usage.output_tokens ?? 0} stop=${message.stop_reason}`,
+          );
           const textBlocks = message.content
             .filter((block: { type: string }) => block.type === "text")
             .map(
