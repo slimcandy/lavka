@@ -1,4 +1,8 @@
 import Anthropic from "@anthropic-ai/sdk";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { loadProducts } from "./catalog.ts";
 
 // Лимит токенов в промпте: ограничен временем ожидания покупателя,
@@ -11,5 +15,15 @@ export function createClient(baseURL: string, apiKey: string): Anthropic {
   return new Anthropic({ baseURL, apiKey, timeout: 120_000, maxRetries: 0 });
 }
 
+export async function connectMcp(url: string): Promise<Client> {
+  const client = new Client(
+    { name: "lavka-site", version: "1.0.0" },
+    // Without pin the client starts with the initialize handshake of older revisions
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  await client.connect(new StreamableHTTPClientTransport(new URL(url)));
+  return client;
+}
+
 // Экспорт для замены в тестах
-export const chatDeps = { createClient, loadProducts };
+export const chatDeps = { createClient, connectMcp, loadProducts };

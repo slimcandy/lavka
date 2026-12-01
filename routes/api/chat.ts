@@ -2,16 +2,11 @@ import { define } from "../../utils.ts";
 import { z } from "zod";
 import type { Anthropic } from "@anthropic-ai/sdk";
 import { chatDeps, MAX_PROMPT_TOKENS } from "../../lib/chat.ts";
-import {
-  ADD_DESCRIPTION,
-  AddArgs,
-  pickItem,
-  SEARCH_DESCRIPTION,
-  SearchArgs,
-  searchText,
-} from "../../lib/tools.ts";
 import type { CartItem } from "../../lib/cart.ts";
-import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
+import {
+  type MCPClientLike,
+  mcpTools,
+} from "@anthropic-ai/sdk/helpers/beta/mcp";
 
 const SYSTEM_TEXT = [
   "Вы помощник магазина продуктов «Лавка».",
@@ -41,12 +36,13 @@ export const handler = define.handlers({
     const baseUrl = Deno.env.get("LAVKA_BASE_URL");
     const model = Deno.env.get("LAVKA_MODEL");
     const apiKey = Deno.env.get("LAVKA_API_KEY");
+    const LAVKA_MCP_URL = Deno.env.get("LAVKA_MCP_URL");
 
-    if (!baseUrl || !model || !apiKey) {
+    if (!baseUrl || !model || !apiKey || !LAVKA_MCP_URL) {
       return new Response(
         JSON.stringify({
           error:
-            "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL и LAVKA_API_KEY",
+            "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL, LAVKA_API_KEY и LAVKA_MCP_URL",
         }),
         { status: 503, headers: { "Content-Type": "application/json" } },
       );
@@ -105,6 +101,18 @@ export const handler = define.handlers({
       );
     }
 
+    let mcp: Awaited<ReturnType<typeof chatDeps.connectMcp>>;
+    let listed: Awaited<ReturnType<typeof mcp.listTools>>;
+    try {
+      mcp = await chatDeps.connectMcp(LAVKA_MCP_URL);
+      listed = await mcp.listTools();
+    } catch {
+      return new Response(
+        JSON.stringify({ error: "Помощник недоступен" }),
+        { status: 502, headers: { "Content-Type": "application/json" } },
+      );
+    }
+
     const encoder = new TextEncoder();
     const bodyStream = new ReadableStream({
       async start(controller) {
@@ -117,24 +125,24 @@ export const handler = define.handlers({
 
         try {
           const cart = new Map<string, CartItem>();
-          const tools = [
-            betaZodTool({
-              name: "search_products",
-              description: SEARCH_DESCRIPTION,
-              inputSchema: SearchArgs,
-              run: (args) => searchText(chatDeps.loadProducts(), args),
-            }),
-            betaZodTool({
-              name: "add_to_cart",
-              description: ADD_DESCRIPTION,
-              inputSchema: AddArgs,
-              run: (args) => {
-                const item = pickItem(chatDeps.loadProducts(), args);
+          // Passes every call to the MCP server and remembers what it put into the cart
+          const collector: MCPClientLike = {
+            callTool: async (params) => {
+              const result = await mcp.callTool(params) as Awaited<
+                ReturnType<MCPClientLike["callTool"]>
+              >;
+              const [block] = result.content;
+              if (
+                params.name === "add_to_cart" && !result.isError &&
+                block?.type === "text"
+              ) {
+                const item: CartItem = JSON.parse(block.text);
                 cart.set(item.productId, item);
-                return JSON.stringify(item);
-              },
-            }),
-          ];
+              }
+              return result;
+            },
+          };
+          const tools = mcpTools(listed.tools, collector);
 
           const runner = client.beta.messages.toolRunner({
             model,
@@ -187,6 +195,7 @@ export const handler = define.handlers({
               : "Помощник недоступен",
           });
         } finally {
+          await mcp.close();
           controller.close();
         }
       },

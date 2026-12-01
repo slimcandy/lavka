@@ -1,7 +1,12 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
 import { chatDeps } from "../lib/chat.ts";
 import { handler } from "../routes/api/chat.ts";
+import { mcp } from "../routes/api/mcp.ts";
 
 type Turn = {
   text?: string;
@@ -10,7 +15,6 @@ type Turn = {
 };
 type FakeTool = {
   name: string;
-  parse: (input: unknown) => unknown;
   run: (args: unknown) => unknown;
 };
 
@@ -41,7 +45,8 @@ function fakeClient(
                     const tool = params.tools.find((t) =>
                       t.name === call.name
                     )!;
-                    await tool.run(tool.parse(call.input));
+                    // The real runner turns a thrown error into a tool_result and goes on
+                    await Promise.resolve(tool.run(call.input)).catch(() => {});
                   }
                   return {
                     content: turn.text
@@ -75,12 +80,14 @@ async function callChat(
   options: {
     body?: unknown;
     env?: Record<string, string | undefined>;
+    connectMcp?: typeof chatDeps.connectMcp;
   } = {},
 ) {
   const env: Record<string, string | undefined> = {
     LAVKA_BASE_URL: "http://127.0.0.1:1",
     LAVKA_MODEL: "test-model",
     LAVKA_API_KEY: "test-key",
+    LAVKA_MCP_URL: "http://localhost/api/mcp",
     ...options.env,
   };
   const savedDeps = { ...chatDeps };
@@ -93,6 +100,18 @@ async function callChat(
     for (const [key, value] of Object.entries(env)) setEnv(key, value);
     chatDeps.createClient = () => client;
     chatDeps.loadProducts = () => PRODUCTS;
+    chatDeps.connectMcp = options.connectMcp ?? (async () => {
+      const mcpClient = new Client(
+        { name: "test", version: "1.0.0" },
+        { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+      );
+      await mcpClient.connect(
+        new StreamableHTTPClientTransport(new URL("http://localhost/api/mcp"), {
+          fetch: (url, init) => mcp.fetch(new Request(url, init)),
+        }),
+      );
+      return mcpClient;
+    });
     const req = new Request("http://localhost/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -255,5 +274,28 @@ describe("chat API", () => {
       (errorEvent!.data as { error: string }).error,
       "Помощник не успел ответить",
     );
+  });
+
+  it("502: connectMcp rejects", async () => {
+    const res = await callChat(fakeClient([]), {
+      connectMcp: () => Promise.reject(new Error("no server")),
+    });
+    assert.strictEqual(res.status, 502);
+  });
+
+  it("add_to_cart with invalid id → done without cart", async () => {
+    const client = fakeClient([
+      {
+        calls: [{
+          name: "add_to_cart",
+          input: { id: "kohlrabi", quantity: 1 },
+        }],
+      },
+      { text: "Не нашёл такой товар." },
+    ]);
+    const res = await callChat(client);
+    const doneEvent = res.events.find((e) => e.event === "done");
+    assert.ok(doneEvent);
+    assert.strictEqual("cart" in (doneEvent!.data as object), false);
   });
 });
