@@ -220,19 +220,21 @@ describe("chat API", () => {
     );
   });
 
-  it("toolRunner params: thread false, two tools, system contains search_products, not Свёкла", async () => {
+  it("toolRunner params: thread false, three tools, system contains * recipes: and без звёздочек, system not contains Нормы", async () => {
     const seen: Record<string, unknown>[] = [];
     const client = fakeClient([{ text: "Ответ." }], seen);
     await callChat(client);
     const params = seen[0] as Record<string, unknown>;
     assert.strictEqual(params.thread, false);
-    assert.strictEqual((params.tools as unknown[]).length, 2);
-    assert.ok(
-      (params.system as { text: string }[])[0].text.includes("search_products"),
-    );
-    assert.ok(
-      !(params.system as { text: string }[])[0].text.includes("Свёкла"),
-    );
+    assert.strictEqual((params.tools as unknown[]).length, 3);
+    const toolNames = (params.tools as { name: string }[]).map((t) => t.name);
+    assert.ok(toolNames.includes("search_products"));
+    assert.ok(toolNames.includes("add_to_cart"));
+    assert.ok(toolNames.includes("load_skill"));
+    const sysText = (params.system as { text: string }[])[0].text;
+    assert.ok(sysText.includes("* recipes:"));
+    assert.ok(sysText.includes("без звёздочек, решёток и списков."));
+    assert.ok(!sysText.includes("Нормы на одну порцию"));
   });
 
   it("400: empty messages", async () => {

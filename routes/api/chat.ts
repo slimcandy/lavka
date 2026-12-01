@@ -7,14 +7,17 @@ import {
   type MCPClientLike,
   mcpTools,
 } from "@anthropic-ai/sdk/helpers/beta/mcp";
+import { loadSkills, skillsPrompt, skillText } from "../../lib/skills.ts";
+import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 
 const SYSTEM_TEXT = [
   "Вы помощник магазина продуктов «Лавка».",
   "Каталога у вас нет: товары ищите инструментом search_products. Не называйте товары, цены и остатки, которых не вернул поиск.",
   "Каждый нужный покупателю товар положите в корзину инструментом add_to_cart. Количество — целое число упаковок: нужные граммы делите на вес упаковки и округляйте вверх.",
+  "Товар попадает в корзину только вызовом add_to_cart. Не пишите, что положили товар, пока не получили результат этого вызова.",
   "Если подходящего товара нет, скажите об этом.",
   "Корзину покупатель подтверждает кнопкой на сайте.",
-  "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёшек и списков.",
+  "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
 ].join("\n");
 
 // Валидация тела запроса
@@ -74,9 +77,10 @@ export const handler = define.handlers({
     // Создание клиента и запрос
     const client = chatDeps.createClient(baseUrl, apiKey);
 
+    const skills = loadSkills();
     const system: Anthropic.TextBlockParam[] = [{
       type: "text",
-      text: SYSTEM_TEXT,
+      text: [SYSTEM_TEXT, "", skillsPrompt(skills)].join("\n"),
       cache_control: { type: "ephemeral" },
     }];
 
@@ -142,7 +146,15 @@ export const handler = define.handlers({
               return result;
             },
           };
-          const tools = mcpTools(listed.tools, collector);
+          const tools = [
+            ...mcpTools(listed.tools, collector),
+            betaZodTool({
+              name: "load_skill",
+              description: "Загружает текст навыка по имени.",
+              inputSchema: z.object({ name: z.string().min(1) }),
+              run: ({ name }) => skillText(skills, name),
+            }),
+          ];
 
           const runner = client.beta.messages.toolRunner({
             model,
