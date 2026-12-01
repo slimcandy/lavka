@@ -25,11 +25,11 @@ describe("catalogText", () => {
     assert.strictEqual(lines.length, 2);
     assert.strictEqual(
       lines[0],
-      "beetroot | Свёкла | 1 кг | 59 ₽",
+      "beetroot | Свёкла | 1 кг | 59 ₽ | остаток 40",
     );
     assert.strictEqual(
       lines[1],
-      "cabbage | Капуста | 1 кг | 39 ₽",
+      "cabbage | Капуста | 1 кг | 39 ₽ | остаток 30",
     );
   });
 

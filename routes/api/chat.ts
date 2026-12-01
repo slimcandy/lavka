@@ -2,17 +2,24 @@ import { define } from "../../utils.ts";
 import { z } from "zod";
 import type { Anthropic } from "@anthropic-ai/sdk";
 import { chatDeps, MAX_PROMPT_TOKENS } from "../../lib/chat.ts";
-import { catalogText } from "../../lib/catalog.ts";
-import { parseCartReply } from "../../lib/cart-reply.ts";
+import {
+  ADD_DESCRIPTION,
+  AddArgs,
+  pickItem,
+  SEARCH_DESCRIPTION,
+  SearchArgs,
+  searchText,
+} from "../../lib/tools.ts";
+import type { CartItem } from "../../lib/cart.ts";
+import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
 
-const SYSTEM_RULES = [
+const SYSTEM_TEXT = [
   "Вы помощник магазина продуктов «Лавка».",
-  "Собирайте ответ только из товаров каталога ниже. Если подходящего товара нет, скажите об этом.",
-  "",
-  "Сначала коротко ответьте покупателю по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
-  'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
-  "",
-  "Каталог (id | название | фасовка | цена):",
+  "Каталога у вас нет: товары ищите инструментом search_products. Не называйте товары, цены и остатки, которых не вернул поиск.",
+  "Каждый нужный покупателю товар положите в корзину инструментом add_to_cart. Количество — целое число упаковок: нужные граммы делите на вес упаковки и округляйте вверх.",
+  "Если подходящего товара нет, скажите об этом.",
+  "Корзину покупатель подтверждает кнопкой на сайте.",
+  "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёшек и списков.",
 ].join("\n");
 
 // Валидация тела запроса
@@ -73,7 +80,7 @@ export const handler = define.handlers({
 
     const system: Anthropic.TextBlockParam[] = [{
       type: "text",
-      text: SYSTEM_RULES + "\n\n" + catalogText(chatDeps.loadProducts()),
+      text: SYSTEM_TEXT,
       cache_control: { type: "ephemeral" },
     }];
 
@@ -108,83 +115,77 @@ export const handler = define.handlers({
             ),
           );
 
-        const stream = client.messages.stream({
-          model,
-          max_tokens: 8192,
-          thinking: { type: "adaptive" },
-          system,
-          messages: parsed.data.messages,
-        });
-
-        let full = "";
-        let sent = 0;
-        let thinkingSent = false;
-
-        stream.on("thinking", () => {
-          if (!thinkingSent) {
-            send("thinking", {});
-            thinkingSent = true;
-          }
-        });
-
-        stream.on("text", (piece: string) => {
-          full += piece;
-          const marker = full.indexOf("КОРЗИНА:");
-          const end = marker === -1 ? full.length - 7 : marker;
-          if (end > sent) {
-            send("text", { delta: full.slice(sent, end) });
-            sent = end;
-          }
-        });
-
         try {
-          const message = await stream.finalMessage();
-          const usage = message.usage ?? {};
-          const totalInput = (usage.input_tokens ?? 0) +
-            (usage.cache_creation_input_tokens ?? 0) +
-            (usage.cache_read_input_tokens ?? 0);
-          console.log(
-            `[chat] prompt=${totalInput} cached=${
-              usage.cache_read_input_tokens ?? 0
-            } output=${usage.output_tokens ?? 0} stop=${message.stop_reason}`,
-          );
-          const textBlocks = message.content
-            .filter((block: { type: string }) => block.type === "text")
-            .map(
-              (block) => (block as { type: "text"; text: string }).text,
-            );
-          const joinedText = textBlocks.join("\n");
+          const cart = new Map<string, CartItem>();
+          const tools = [
+            betaZodTool({
+              name: "search_products",
+              description: SEARCH_DESCRIPTION,
+              inputSchema: SearchArgs,
+              run: (args) => searchText(chatDeps.loadProducts(), args),
+            }),
+            betaZodTool({
+              name: "add_to_cart",
+              description: ADD_DESCRIPTION,
+              inputSchema: AddArgs,
+              run: (args) => {
+                const item = pickItem(chatDeps.loadProducts(), args);
+                cart.set(item.productId, item);
+                return JSON.stringify(item);
+              },
+            }),
+          ];
 
-          if (!joinedText) {
-            send("error", {
-              error: "Помощник не ответил",
+          const runner = client.beta.messages.toolRunner({
+            model,
+            max_tokens: 8192,
+            thinking: { type: "adaptive" },
+            system,
+            messages: parsed.data.messages,
+            tools,
+            stream: true,
+            // The server keeps no history, so the SDK must send all of it every turn
+            thread: false,
+            max_iterations: 8,
+          });
+
+          let last;
+          let thinkingSent = false;
+          for await (const stream of runner) {
+            stream.on("thinking", () => {
+              if (!thinkingSent) send("thinking", {});
+              thinkingSent = true;
             });
+            stream.on("text", (delta) => send("text", { delta }));
+            last = await stream.finalMessage();
+            const { usage } = last;
+            const cached = usage.cache_read_input_tokens ?? 0;
+            const prompt = usage.input_tokens +
+              (usage.cache_creation_input_tokens ?? 0) + cached;
+            console.log(
+              `[chat] prompt=${prompt} cached=${cached} output=${usage.output_tokens} stop=${last.stop_reason}`,
+            );
+          }
+
+          const reply = (last?.content ?? [])
+            .flatMap((block) => block.type === "text" ? [block.text] : [])
+            .join("\n")
+            .trim();
+          if (last?.stop_reason === "tool_use" || !reply) {
+            send("error", { error: "Помощник не ответил" });
+          } else if (cart.size > 0) {
+            send("done", { reply, cart: [...cart.values()] });
           } else {
-            const products = chatDeps.loadProducts();
-            const cartResult = parseCartReply(joinedText, products);
-            if ("cart" in cartResult) {
-              send("done", {
-                reply: cartResult.reply,
-                cart: cartResult.cart,
-              });
-            } else {
-              send("done", {
-                reply: cartResult.reply,
-                cartError: cartResult.cartError,
-              });
-            }
+            send("done", { reply });
           }
         } catch (err) {
-          let errorMsg: string;
-          if (
-            err instanceof Error &&
-            err.message.includes("timeout")
-          ) {
-            errorMsg = "Помощник не успел ответить";
-          } else {
-            errorMsg = "Помощник недоступен";
-          }
-          send("error", { error: errorMsg });
+          const timeout = err instanceof Error &&
+            err.message.includes("timeout");
+          send("error", {
+            error: timeout
+              ? "Помощник не успел ответить"
+              : "Помощник недоступен",
+          });
         } finally {
           controller.close();
         }

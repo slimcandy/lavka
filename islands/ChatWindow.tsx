@@ -8,7 +8,6 @@ interface Message {
   role: "user" | "assistant";
   content: string;
   cart?: CartItem[];
-  cartError?: string;
   added?: boolean;
 }
 
@@ -164,7 +163,6 @@ export default function ChatWindow() {
                 role: "assistant",
                 content: data.reply,
                 cart: data.cart,
-                cartError: data.cartError,
                 added: false,
               };
               setMessages((prev) => [...prev, doneMsg]);
@@ -287,11 +285,6 @@ export default function ChatWindow() {
                       >
                         {msg.added ? "В корзине ✓" : "Положить в корзину"}
                       </button>
-                    </div>
-                  )}
-                  {msg.role === "assistant" && msg.cartError && (
-                    <div class="mt-2 text-sm text-gray-500 dark:text-gray-400">
-                      Корзину собрать не получилось, уточните запрос.
                     </div>
                   )}
                 </div>
