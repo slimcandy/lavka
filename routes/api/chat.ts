@@ -7,11 +7,14 @@ import {
   type MCPClientLike,
   mcpTools,
 } from "@anthropic-ai/sdk/helpers/beta/mcp";
+import { betaZodTool } from "@anthropic-ai/sdk/helpers/beta/zod";
+import { loadSkills, skillsPrompt, skillText } from "../../lib/skills.ts";
 
 const SYSTEM_TEXT = [
   "Вы помощник магазина продуктов «Лавка».",
   "Каталога у вас нет: товары ищите инструментом search_products. Не называйте товары, цены и остатки, которых не вернул поиск.",
   "Каждый нужный покупателю товар положите в корзину инструментом add_to_cart. Количество — целое число упаковок: нужные граммы делите на вес упаковки и округляйте вверх.",
+  "Товар попадает в корзину только вызовом add_to_cart. Не пишите, что положили товар, пока не получили результат этого вызова.",
   "Если подходящего товара нет, скажите об этом.",
   "Корзину покупатель подтверждает кнопкой на сайте.",
   "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
@@ -74,9 +77,11 @@ export const handler = define.handlers({
     // Создание клиента и запрос
     const client = chatDeps.createClient(baseUrl, apiKey);
 
+    const skills = loadSkills();
+    const systemText = [SYSTEM_TEXT, "", skillsPrompt(skills)].join("\n");
     const system: Anthropic.TextBlockParam[] = [{
       type: "text",
-      text: SYSTEM_TEXT,
+      text: systemText,
       cache_control: { type: "ephemeral" },
     }];
 
@@ -149,7 +154,15 @@ export const handler = define.handlers({
             thinking: { type: "adaptive" },
             system,
             messages: parsed.data.messages,
-            tools: mcpTools(listed.tools, collector),
+            tools: [
+              ...mcpTools(listed.tools, collector),
+              betaZodTool({
+                name: "load_skill",
+                description: "Загружает текст навыка по имени.",
+                inputSchema: z.object({ name: z.string().min(1) }),
+                run: ({ name }) => skillText(skills, name),
+              }),
+            ],
             stream: true,
             // The server keeps no history, so the SDK must send all of it every turn
             thread: false,

@@ -244,13 +244,14 @@ describe("chat API with MCP", () => {
     );
   });
 
-  it("toolRunner params: thread false, two tools, system text checks", async () => {
+  it("toolRunner params: thread false, three tools, system text checks", async () => {
     const seen: Record<string, unknown>[] = [];
     const res = await callChat(fakeClient([{ text: "Ответ." }], seen));
     assert.strictEqual(res.status, 200);
     // The seen is populated by the fakeClient, check its last entry
     const lastSeen = seen[seen.length - 1] as Record<string, unknown>;
     assert.strictEqual(lastSeen.thread, false);
+    assert.strictEqual((lastSeen.tools as FakeTool[]).length, 3);
     assert.ok(
       (lastSeen.tools as FakeTool[]).some(
         (t: FakeTool) => t.name === "search_products",
@@ -261,10 +262,17 @@ describe("chat API with MCP", () => {
         (t: FakeTool) => t.name === "add_to_cart",
       ),
     );
+    assert.ok(
+      (lastSeen.tools as FakeTool[]).some(
+        (t: FakeTool) => t.name === "load_skill",
+      ),
+    );
     const systemText = (lastSeen.system as { text: string }[])[0].text;
     assert.ok(systemText.includes("search_products"));
     assert.ok(systemText.includes("без звёздочек, решёток и списков."));
+    assert.ok(systemText.includes("* recipes:"));
     assert.ok(!systemText.includes("Свёкла"));
+    assert.ok(!systemText.includes("Нормы на одну порцию"));
   });
 
   it("400: empty messages", async () => {
