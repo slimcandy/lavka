@@ -25,6 +25,8 @@
   },
   "imports": {
     "@/": "./",
+    "@modelcontextprotocol/client": "npm:@modelcontextprotocol/client@^2.4.0",
+    "@modelcontextprotocol/server": "npm:@modelcontextprotocol/server@^2.4.0",
     "fresh": "jsr:@fresh/core@^2.3.3",
     "preact": "npm:preact@^10.29.1",
     "@preact/signals": "npm:@preact/signals@^2.9.0",
