@@ -75,3 +75,35 @@ export function cartLineText(line: CartLine): string {
 export function cartTotalKopecks(lines: CartLine[]): number {
   return lines.reduce((sum, line) => sum + line.priceKopecks * line.qty, 0);
 }
+
+// ---------- номер корзины ----------
+// Шесть символов без похожих друг на друга (нет I, O, 0, 1): номер диктуют
+// телефону поддержки
+export const CART_ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export const CART_ID_LENGTH = 6;
+
+export function isCartId(value: unknown): value is string {
+  return typeof value === "string" && value.length === CART_ID_LENGTH &&
+    [...value].every((char) => CART_ID_ALPHABET.includes(char));
+}
+
+// Новый номер; random подменяют тесты, в проде это Math.random
+export function newCartId(random: () => number = Math.random): string {
+  let id = "";
+  for (let i = 0; i < CART_ID_LENGTH; i++) {
+    id += CART_ID_ALPHABET[Math.floor(random() * CART_ID_ALPHABET.length)];
+  }
+  return id;
+}
+
+// Правило номера: текущий сохраняется, но только пока он верен и корзина не
+// опустела из непустого (justEmptied). Нет номера или он испорчен — новый.
+// Пустая корзина, оставшаяся пустой, номер сохраняет
+export function nextCartId(
+  current: string | null,
+  justEmptied: boolean,
+  random: () => number = Math.random,
+): string {
+  if (current !== null && isCartId(current) && !justEmptied) return current;
+  return newCartId(random);
+}

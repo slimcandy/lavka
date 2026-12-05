@@ -2,9 +2,17 @@
 // поэтому при SSR корзина пустая и подтянется при гидрации.
 
 import { effect, signal } from "@preact/signals";
-import { addToCart, type CartLine, changeQty } from "../lib/cart.ts";
+import {
+  addToCart,
+  type CartLine,
+  changeQty,
+  isCartId,
+  newCartId,
+  nextCartId,
+} from "../lib/cart.ts";
 
 const STORAGE_KEY = "lavka.cart";
+const CART_ID_KEY = "lavka.cart.id";
 
 function load(): CartLine[] {
   try {
@@ -24,9 +32,42 @@ export const cart = signal<CartLine[]>(
   typeof localStorage !== "undefined" ? load() : [],
 );
 
+// Номер корзины: при загрузке нет его или он испорчен — создаём и сохраняем
+// сразу, даже если корзина уже с товарами. Перезагрузка страницу номер не
+// меняет: покупатель называет его поддержке
+function loadCartId(): string {
+  try {
+    const stored = localStorage.getItem(CART_ID_KEY);
+    if (isCartId(stored)) return stored;
+  } catch {
+    // localStorage недоступен: создадим номер ниже
+  }
+  const id = newCartId();
+  try {
+    localStorage.setItem(CART_ID_KEY, id);
+  } catch {
+    // хранилище недоступно: номер живёт до конца вкладки
+  }
+  return id;
+}
+
+export const cartId = signal<string>(
+  typeof localStorage !== "undefined" ? loadCartId() : "",
+);
+
+// Была ли корзина с товарами: номер заменяется только в момент, когда
+// корзина с товарами становится пустой
+let hadItems = typeof localStorage !== "undefined" && cart.value.length > 0;
+
 if (typeof localStorage !== "undefined") {
   effect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(cart.value));
+    const lines = cart.value;
+    const hasItems = lines.length > 0;
+    const id = nextCartId(cartId.value, hadItems && !hasItems);
+    hadItems = hasItems;
+    if (id !== cartId.value) cartId.value = id;
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(lines));
+    localStorage.setItem(CART_ID_KEY, cartId.value);
   });
 }
 

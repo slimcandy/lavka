@@ -48,6 +48,7 @@ function chatRequest(body: unknown): Request {
 
 // Тело ровно такое, какое отправляет окно чата
 const windowBody = {
+  cartId: "ABC234",
   messages: [{ role: "user", content: "Сколько стоит молоко?" }],
 };
 
@@ -95,6 +96,8 @@ interface RunnerSpec {
 interface FakeClient {
   client: Anthropic;
   params: () => Record<string, unknown> | undefined;
+  // Опции вызова toolRunner: сигнал и conversation id
+  runnerOptions: () => Record<string, unknown> | undefined;
   // Результаты вызовов инструментов в порядке выполнения
   toolResults: Array<{ name: string; ok: boolean; text: string }>;
   // Параметры вызовов классификатора и счётчики
@@ -113,6 +116,7 @@ interface FakeTurn {
 
 function fakeClient(spec: RunnerSpec): FakeClient {
   let sent: Record<string, unknown> | undefined;
+  let runnerOptions: Record<string, unknown> | undefined;
   const toolResults: FakeClient["toolResults"] = [];
   const guardCalls: Array<Record<string, unknown>> = [];
   let countTokensCalls = 0;
@@ -135,8 +139,12 @@ function fakeClient(spec: RunnerSpec): FakeClient {
     },
     beta: {
       messages: {
-        toolRunner: (params: Record<string, unknown>) => {
+        toolRunner: (
+          params: Record<string, unknown>,
+          options: Record<string, unknown>,
+        ) => {
           sent = params;
+          runnerOptions = options;
           const turns: FakeTurn[] = (spec.turns ?? []).map((turn) => ({
             text: turn.chunks ?? [],
             thinking: turn.thinkingChunks ?? [],
@@ -240,6 +248,7 @@ function fakeClient(spec: RunnerSpec): FakeClient {
   return {
     client: client as unknown as Anthropic,
     params: () => sent,
+    runnerOptions: () => runnerOptions,
     toolResults,
     guardCalls,
     countTokensCalls: () => countTokensCalls,
@@ -641,6 +650,7 @@ Deno.test("chat: a long assistant reply in history is accepted", async () => {
   // Лимит 2000 символов — только для сообщений покупателя
   const response = await handleChatRequest(
     chatRequest({
+      cartId: "ABC234",
       messages: [
         { role: "user", content: "Расскажи про молоко" },
         { role: "assistant", content: "м".repeat(5000) },
@@ -665,10 +675,51 @@ Deno.test("chat: the system text is byte-identical for two different requests", 
   // Совсем другой запрос: системный текст не зависит от сообщения покупателя
   const fake2 = fakeClient({ turns: [{ chunks: ["ок"] }] });
   await handleChatRequest(
-    chatRequest({ messages: [{ role: "user", content: "А что ещё есть?" }] }),
+    chatRequest({
+      cartId: "ABC234",
+      messages: [{ role: "user", content: "А что ещё есть?" }],
+    }),
     { client: fake2.client, transport: mcpTransport() },
   );
   assert.deepEqual(fake2.params()!.system, first);
+});
+
+Deno.test("chat: route rejects a missing and a malformed cartId", async () => {
+  setEnv();
+  const cases = [
+    // нет номера вовсе
+    { messages: [{ role: "user", content: "Привет" }] },
+    // нижний регистр
+    { cartId: "abc234", messages: [{ role: "user", content: "Привет" }] },
+    // короче шести символов
+    { cartId: "AB1", messages: [{ role: "user", content: "Привет" }] },
+    // символы, похожие на 0 и 1, в алфавите нет
+    { cartId: "AB01CI", messages: [{ role: "user", content: "Привет" }] },
+    // не строка
+    { cartId: 234, messages: [{ role: "user", content: "Привет" }] },
+  ];
+  for (const body of cases) {
+    const response = await handleChatRequest(chatRequest(body), {
+      client: fakeClient({}).client,
+      transport: mcpTransport(),
+    });
+    assert.equal(response.status, 400, JSON.stringify(body));
+    const data = await response.json();
+    assert.ok(typeof data.error === "string" && data.error.length > 0);
+  }
+});
+
+Deno.test("chat: the tool loop receives the conversation id and an abort signal", async () => {
+  setEnv();
+  const fake = fakeClient({ turns: [{ chunks: ["ок"] }] });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  await readEvents(response);
+  const options = fake.runnerOptions()!;
+  assert.deepEqual(options.openTelemetry, { conversationId: "ABC234" });
+  assert.ok(options.signal instanceof AbortSignal);
 });
 
 Deno.test("chat: route handler with real env ends with 502 when the MCP server is down", async () => {
@@ -792,6 +843,7 @@ Deno.test("chat: the classifier sees only the last user message and no system", 
   const fake = fakeClient({ turns: [{ chunks: ["ок"] }] });
   await handleChatRequest(
     chatRequest({
+      cartId: "ABC234",
       messages: [
         { role: "user", content: "Сколько стоит молоко?" },
         { role: "assistant", content: "99 ₽." },

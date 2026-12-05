@@ -1,10 +1,12 @@
 import { MinusIcon, PlusIcon } from "../components/icons.tsx";
-import { cart, decItem, incItem } from "./cart-store.ts";
+import { cart, cartId, decItem, incItem } from "./cart-store.ts";
 import { cartTotalKopecks } from "../lib/cart.ts";
 import { formatPrice } from "../lib/format.ts";
 
 export default function CartPanel() {
   const lines = cart.value;
+  // Номер появляется после гидрации: на сервере localStorage нет
+  const id = cartId.value;
   return (
     <section
       data-testid="cart-panel"
@@ -12,6 +14,14 @@ export default function CartPanel() {
       aria-label="Корзина"
     >
       <h2 class="mb-3 text-lg font-bold">Корзина</h2>
+      {id !== "" && (
+        <p
+          data-testid="cart-id"
+          class="mb-2 text-sm text-gray-600 dark:text-gray-400"
+        >
+          Корзина № {id}
+        </p>
+      )}
       {lines.length === 0
         ? <p class="text-gray-600 dark:text-gray-400">Корзина пуста</p>
         : (
