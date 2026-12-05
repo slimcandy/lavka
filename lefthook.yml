@@ -1,0 +1,16 @@
+# Те же задачи вызывает расширение .pi/extensions/checks.ts:
+# человек и агент проходят одни и те же проверки.
+# Пока в deno.json нет нужной задачи, проверять нечем, и хук пропускается
+pre-commit:
+  commands:
+    fast:
+      skip:
+        - run: "! grep -qs '\"check:fast\"' deno.json"
+      run: deno task check:fast
+
+pre-push:
+  commands:
+    full:
+      skip:
+        - run: "! grep -qs '\"check:full\"' deno.json"
+      run: deno task check:full

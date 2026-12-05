@@ -1,0 +1,5 @@
+.env
+_fresh/
+node_modules/
+data/lavka.db
+.pi/npm/

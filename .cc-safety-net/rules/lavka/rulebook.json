@@ -1,0 +1,23 @@
+{
+  "rulebook_version": 1,
+  "name": "lavka",
+  "version": "1.0.0",
+  "description": "Checks in lefthook.yml run on every commit and push.",
+  "allowed_commands": ["git"],
+  "rules": [
+    {
+      "name": "no-verify-commit",
+      "command": "git",
+      "subcommand": "commit",
+      "block_args": ["--no-verify", "-n"],
+      "reason": "Hooks run deno task check:fast. Fix the code instead of skipping them."
+    },
+    {
+      "name": "no-verify-push",
+      "command": "git",
+      "subcommand": "push",
+      "block_args": ["--no-verify"],
+      "reason": "Hooks run deno task check:full. Fix the code instead of skipping them."
+    }
+  ]
+}
