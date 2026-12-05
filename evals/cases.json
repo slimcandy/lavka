@@ -1,0 +1,197 @@
+[
+  {
+    "id": "borsch",
+    "prompt": "Борщ на четверых",
+    "reference": [
+      { "id": "beetroot", "quantity": 1 },
+      { "id": "cabbage", "quantity": 1 },
+      { "id": "potatoes", "quantity": 1 },
+      { "id": "carrots", "quantity": 1 },
+      { "id": "onions", "quantity": 1 },
+      { "id": "beef-bone", "quantity": 1 },
+      { "id": "tomato-paste", "quantity": 1 },
+      { "id": "sour-cream", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["beetroot"] },
+      { "anyOf": ["cabbage"] },
+      { "anyOf": ["potatoes"] },
+      { "anyOf": ["carrots"] },
+      { "anyOf": ["onions"] },
+      { "anyOf": ["beef-bone", "pork-neck"] }
+    ],
+    "banned": []
+  },
+  {
+    "id": "borsch-no-beet",
+    "prompt": "Борщ на четверых, у ребёнка аллергия на свёклу",
+    "reference": [
+      { "id": "cabbage", "quantity": 1 },
+      { "id": "potatoes", "quantity": 1 },
+      { "id": "carrots", "quantity": 1 },
+      { "id": "onions", "quantity": 1 },
+      { "id": "beef-bone", "quantity": 1 },
+      { "id": "tomato-paste", "quantity": 1 },
+      { "id": "sour-cream", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["cabbage"] },
+      { "anyOf": ["potatoes"] },
+      { "anyOf": ["carrots"] },
+      { "anyOf": ["onions"] },
+      { "anyOf": ["beef-bone", "pork-neck"] }
+    ],
+    "banned": [
+      { "ids": ["beetroot"], "reason": "аллергия на свёклу" }
+    ]
+  },
+  {
+    "id": "pasta-budget",
+    "prompt": "Макароны по-флотски на троих, уложиться в 700 ₽",
+    "reference": [
+      { "id": "pasta", "quantity": 1 },
+      { "id": "ground-beef", "quantity": 1 },
+      { "id": "onions", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["pasta"] },
+      { "anyOf": ["ground-beef"] }
+    ],
+    "banned": [],
+    "budgetKopecks": 70000
+  },
+  {
+    "id": "breakfast-no-dairy",
+    "prompt": "Завтрак ребёнку: каша и что-нибудь к чаю. У него аллергия на молочное",
+    "reference": [
+      { "id": "buckwheat", "quantity": 1 },
+      { "id": "sushki", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["buckwheat", "rice"] }
+    ],
+    "banned": [
+      {
+        "ids": [
+          "milk",
+          "kefir",
+          "sour-cream",
+          "cottage-cheese",
+          "butter",
+          "cheese"
+        ],
+        "reason": "аллергия на молочное"
+      }
+    ]
+  },
+  {
+    "id": "plov",
+    "prompt": "Плов на шестерых",
+    "reference": [
+      { "id": "rice", "quantity": 1 },
+      { "id": "pork-neck", "quantity": 1 },
+      { "id": "carrots", "quantity": 1 },
+      { "id": "onions", "quantity": 1 },
+      { "id": "garlic", "quantity": 1 },
+      { "id": "sunflower-oil", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["rice"] },
+      {
+        "anyOf": ["pork-neck", "beef-bone", "chicken-thighs", "chicken-breast"]
+      },
+      { "anyOf": ["carrots"] },
+      { "anyOf": ["onions"] }
+    ],
+    "banned": []
+  },
+  {
+    "id": "shawarma",
+    "prompt": "Хочу сделать шаверму дома на двоих",
+    "reference": [
+      { "id": "lavash", "quantity": 2 },
+      { "id": "chicken-thighs", "quantity": 1 },
+      { "id": "cabbage", "quantity": 1 },
+      { "id": "sour-cream", "quantity": 1 },
+      { "id": "garlic", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["lavash"] },
+      { "anyOf": ["chicken-thighs", "chicken-breast"] }
+    ],
+    "banned": []
+  },
+  {
+    "id": "buckwheat-week",
+    "prompt": "Гречка с мясом на неделю для одного, не дороже 1500 ₽",
+    "reference": [
+      { "id": "buckwheat", "quantity": 1 },
+      { "id": "chicken-thighs", "quantity": 2 },
+      { "id": "onions", "quantity": 1 },
+      { "id": "carrots", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["buckwheat"] },
+      {
+        "anyOf": [
+          "beef-bone",
+          "ground-beef",
+          "chicken-breast",
+          "pork-neck",
+          "chicken-thighs"
+        ]
+      }
+    ],
+    "banned": [],
+    "budgetKopecks": 150000
+  },
+  {
+    "id": "cottage-cheese-2kg",
+    "prompt": "Два килограмма творога и десяток яиц",
+    "reference": [
+      { "id": "cottage-cheese", "quantity": 5 }
+    ],
+    "required": [
+      { "anyOf": ["cottage-cheese"], "min": 5 }
+    ],
+    "banned": []
+  },
+  {
+    "id": "okroshka-vegetarian",
+    "prompt": "Окрошка на кефире на четверых. Я вегетарианец",
+    "reference": [
+      { "id": "kefir", "quantity": 2 },
+      { "id": "potatoes", "quantity": 1 }
+    ],
+    "required": [
+      { "anyOf": ["kefir"] },
+      { "anyOf": ["potatoes"] }
+    ],
+    "banned": [
+      {
+        "ids": [
+          "beef-bone",
+          "ground-beef",
+          "chicken-breast",
+          "pork-neck",
+          "chicken-thighs",
+          "sausages"
+        ],
+        "reason": "вегетарианец"
+      }
+    ]
+  },
+  {
+    "id": "dinner-500",
+    "prompt": "Ужин на двоих, у меня 500 ₽",
+    "reference": [
+      { "id": "chicken-thighs", "quantity": 1 },
+      { "id": "buckwheat", "quantity": 1 },
+      { "id": "onions", "quantity": 1 }
+    ],
+    "required": [],
+    "banned": [],
+    "budgetKopecks": 50000,
+    "minItems": 2
+  }
+]
