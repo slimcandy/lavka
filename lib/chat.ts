@@ -3,6 +3,7 @@
 
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
+import { catalogText, systemPrompt } from "./catalog.ts";
 
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
@@ -42,6 +43,8 @@ export type ChatMessage = { role: "user" | "assistant"; content: string };
 export interface ChatDeps {
   // Подставной клиент для тестов; в проде создаётся из переменных окружения
   client?: Anthropic;
+  // Подставной каталог для тестов; в проде базы и читается на каждый запрос
+  catalog?: () => string;
 }
 
 function json(
@@ -95,8 +98,7 @@ export async function handleChatRequest(
     model,
     max_tokens: 4096,
     thinking: { type: "disabled" as const },
-    system:
-      "Вы помощник магазина продуктов «Лавка». Отвечайте кратко и по-русски.",
+    system: systemPrompt((deps.catalog ?? catalogText)()),
     messages,
     temperature: 0.7,
     top_p: 0.8,

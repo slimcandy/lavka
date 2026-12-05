@@ -39,6 +39,35 @@ const textResult = (text: string | null, stopReason = "end_turn") => ({
   stop_reason: stopReason,
 });
 
+Deno.test("chat: system prompt contains the injected catalog", async () => {
+  setEnv();
+  let sentSystem: unknown;
+  const client = {
+    messages: {
+      create: (params: { system: string }) => {
+        sentSystem = params.system;
+        return Promise.resolve(textResult("ок"));
+      },
+    },
+  } as unknown as Anthropic;
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client,
+    // Каталог подменяем так же, как клиент SDK — базу не трогаем
+    catalog: () => "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
+  });
+  assert.equal(response.status, 200);
+  const system = sentSystem as string;
+  assert.ok(system.includes("beetroot | Свёкла"));
+  assert.ok(
+    system.startsWith(
+      "Вы помощник магазина продуктов «Лавка».",
+    ),
+  );
+  assert.ok(
+    system.includes("Каталог (id | название | фасовка | цена | остаток):"),
+  );
+});
+
 Deno.test("chat: 200 with the joined reply", async () => {
   setEnv();
   const response = await handleChatRequest(
