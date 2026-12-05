@@ -3,3 +3,5 @@ _fresh/
 node_modules/
 data/lavka.db
 .pi/npm/
+evals/report.md
+evals/results.json

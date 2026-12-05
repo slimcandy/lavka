@@ -8,13 +8,16 @@
     "check": "deno task check:fast && deno task check:full",
     "check:fast": "deno fmt --check . && deno lint .",
     "check:full": "deno check . .pi/extensions/ && deno task build && deno test -A",
-    "hooks": "deno run -A npm:lefthook install"
+    "hooks": "deno run -A npm:lefthook install",
+    "evals": "deno run -A evals/run.ts"
   },
   "fmt": {
     "exclude": [
       "static/products",
       "AGENTS.md",
-      "README.md"
+      "README.md",
+      "evals/report.md",
+      "evals/results.json"
     ],
     "proseWrap": "preserve"
   },
