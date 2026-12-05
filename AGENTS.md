@@ -11,6 +11,8 @@
 - Port 8000 belongs to the model server you are running on. Do not bind to it and do not stop it. The dev server uses port 5173.
 - The built site makes no requests to other origins: no external images, fonts, CDNs or analytics. Use the system font.
 - Do not report the work as done until `deno task check` exits with code 0.
+- Read DECISIONS.md before changing the stack, the model, the protocol or the protection layers.
+- Never skip git hooks: no `--no-verify`.
 
 # PROJECT COMMANDS
 
