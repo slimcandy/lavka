@@ -11,24 +11,40 @@ import { CART_MARKER, parseCartReply } from "./cart-reply.ts";
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
 
+// Лимит всего входного промпта. Задаётся временем ожидания покупателя,
+// а не контекстным окном модели: длинный разговор должен отказывать раньше,
+// чем покупатель устанет ждать.
+const PROMPT_TOKEN_LIMIT = 16_000;
+
+// Лимит 2000 символов действует только на сообщения покупателя: ответы
+// помощника возвращаются в историю и могут быть длиннее
+const roleError = {
+  error: "Роль сообщения должна быть user или assistant",
+};
+const userMessage = z.object({
+  role: z.literal("user", { error: roleError.error }),
+  content: z.string().refine(
+    (text) => {
+      const trimmed = text.trim();
+      return trimmed.length > 0 && trimmed.length <= CONTENT_MAX;
+    },
+    {
+      error: `Текст сообщения должен быть от 1 до ${CONTENT_MAX} символов`,
+    },
+  ),
+});
+const assistantMessage = z.object({
+  role: z.literal("assistant", { error: roleError.error }),
+  content: z.string().refine(
+    (text) => text.trim().length > 0,
+    { error: "Текст сообщения не должен быть пустым" },
+  ),
+});
+
 const requestBody = z.object({
   messages: z
     .array(
-      z.object({
-        role: z.enum(["user", "assistant"], {
-          error: "Роль сообщения должна быть user или assistant",
-        }),
-        content: z.string().refine(
-          (text) => {
-            const trimmed = text.trim();
-            return trimmed.length > 0 && trimmed.length <= CONTENT_MAX;
-          },
-          {
-            error:
-              `Текст сообщения должен быть от 1 до ${CONTENT_MAX} символов`,
-          },
-        ),
-      }),
+      z.union([userMessage, assistantMessage], { error: roleError.error }),
     )
     .min(1, { error: "Нужно хотя бы одно сообщение" })
     .max(MESSAGE_LIMIT, {
@@ -111,6 +127,25 @@ export async function handleChatRequest(
       maxRetries: 0,
     });
 
+  const system = systemPrompt((deps.catalog ?? catalogText)());
+
+  // Считаем токены ровно того, что пойдёт модели: системного промпта и
+  // сообщений. Отказываем до генерации, а не после начала ожидания
+  let inputTokens: number;
+  try {
+    const counted = await client.messages.countTokens({
+      model,
+      system,
+      messages,
+    });
+    inputTokens = counted.input_tokens;
+  } catch {
+    return json(502, { error: "Помощник недоступен" });
+  }
+  if (inputTokens > PROMPT_TOKEN_LIMIT) {
+    return json(413, { error: "Разговор слишком длинный. Начните новый." });
+  }
+
   // SDK ещё не знает про temperature/top_p/top_k в этой перегрузке,
   // но эти поля нужны модели: кладём их в объект и передаём как есть
   const params = {
@@ -118,7 +153,7 @@ export async function handleChatRequest(
     max_tokens: 8192,
     thinking: { type: "adaptive" as const },
     output_config: { effort: "low" as const },
-    system: systemPrompt((deps.catalog ?? catalogText)()),
+    system,
     messages,
     temperature: 1.0,
     top_p: 0.95,

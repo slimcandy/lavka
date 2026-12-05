@@ -28,6 +28,9 @@ interface StreamSpec {
   chunks?: string[];
   thinkingChunks?: string[];
   error?: Error;
+  // Результат countTokens: число входных токенов или ошибка подсчёта
+  inputTokens?: number;
+  countTokensError?: Error;
 }
 
 interface FakeClient {
@@ -39,6 +42,10 @@ function fakeClient(spec: StreamSpec): FakeClient {
   let sent: Record<string, unknown> | undefined;
   const client = {
     messages: {
+      countTokens: () =>
+        spec.countTokensError
+          ? Promise.reject(spec.countTokensError)
+          : Promise.resolve({ input_tokens: spec.inputTokens ?? 100 }),
       stream: (params: Record<string, unknown>) => {
         sent = params;
         const listeners: Record<
@@ -315,21 +322,60 @@ Deno.test("chat: an empty cart array produces done without the cart key", async 
   assert.ok(!("cart" in done.data));
 });
 
-Deno.test("chat: route handler with real env streams the unavailable error", async () => {
-  // Nada не инжектируем: настоящий SDK, настоящий env, порт 9, где никто не слушает
+Deno.test("chat: over the prompt token limit — 413 and no generation", async () => {
+  setEnv();
+  const fake = fakeClient({ inputTokens: 20_000 });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), {
+    error: "Разговор слишком длинный. Начните новый.",
+  });
+  // Модель не должна получить запрос на генерацию
+  assert.equal(fake.params(), undefined);
+});
+
+Deno.test("chat: a failing token count ends with 502", async () => {
+  setEnv();
+  const fake = fakeClient({
+    countTokensError: new Anthropic.APIConnectionError({ message: "refused" }),
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
+  assert.equal(fake.params(), undefined);
+});
+
+Deno.test("chat: a long assistant reply in history is accepted", async () => {
+  setEnv();
+  const fake = fakeClient({ chunks: ["ок"] });
+  // Лимит 2000 символов — только для сообщений покупателя
+  const response = await handleChatRequest(
+    chatRequest({
+      messages: [
+        { role: "user", content: "Расскажи про молоко" },
+        { role: "assistant", content: "м".repeat(5000) },
+        { role: "user", content: "А ещё?" },
+      ],
+    }),
+    { client: fake.client },
+  );
+  assert.equal(response.status, 200);
+  const events = await readEvents(response);
+  assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
+});
+
+Deno.test("chat: route handler with real env ends with 502 when the count fails", async () => {
+  // Nada не инжектируем: настоящий SDK, настоящий env, порт 9, где никто не слушает.
+  // Подсчёт токенов падает до генерации: 502 JSON, а не стрим
   setEnv();
   const ctx = { req: chatRequest(windowBody) } as Parameters<
     typeof handler.POST
   >[0];
   const response = await handler.POST(ctx);
-  assert.equal(response.status, 200);
-  assert.ok(
-    (response.headers.get("content-type") ?? "").startsWith(
-      "text/event-stream",
-    ),
-  );
-  assert.deepEqual(
-    await readEvents(response),
-    [{ event: "error", data: { error: "Помощник недоступен" } }],
-  );
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
 });

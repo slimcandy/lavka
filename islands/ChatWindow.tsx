@@ -21,6 +21,8 @@ interface DisplayEntry extends ChatMessage {
   cartFailed?: boolean;
   // Корзина уже добавлена на витрину: кнопка выключена и надписана
   cartAdded?: boolean;
+  // Разговор стал слишком длинным (413): показываем кнопку «Начать заново»
+  canRestart?: boolean;
 }
 
 export default function ChatWindow() {
@@ -70,12 +72,14 @@ export default function ChatWindow() {
         body: JSON.stringify({ messages: sent }),
         signal: controller.signal,
       });
-      // Ошибки запроса (400, 503) приходят всё так же обычным JSON
+      // Ошибки запроса (400, 413, 502, 503) приходят всё так же обычным JSON
       if (!response.ok || !response.body) {
         const data = await response.json();
         setDraft(null);
         showError(
           typeof data?.error === "string" ? data.error : "Неизвестная ошибка",
+          // Только при слишком длинном разговоре есть смысл начинать заново
+          response.status === 413,
         );
         return;
       }
@@ -133,10 +137,15 @@ export default function ChatWindow() {
     }
   }
 
-  function showError(text: string) {
+  function showError(text: string, canRestart = false) {
     setHistory((
       prev,
-    ) => [...prev, { role: "assistant", content: text, isError: true }]);
+    ) => [...prev, {
+      role: "assistant",
+      content: text,
+      isError: true,
+      canRestart,
+    }]);
   }
 
   // История для модели: без ошибок и корзин, только роль и текст ответа
@@ -221,6 +230,16 @@ export default function ChatWindow() {
                 } whitespace-pre-line text-sm`}
               >
                 {entry.content}
+                {entry.isError && entry.canRestart && (
+                  <button
+                    type="button"
+                    data-testid="chat-restart"
+                    class="mt-2 rounded-lg border border-red-600 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-600 hover:text-white focus-visible:ring-2 focus-visible:ring-red-600 dark:text-red-400"
+                    onClick={() => setHistory([])}
+                  >
+                    Начать заново
+                  </button>
+                )}
                 {entry.cartFailed && (
                   <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
                     Корзину собрать не получилось, уточните запрос.
