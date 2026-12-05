@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import Anthropic from "@anthropic-ai/sdk";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-import { handleChatRequest, SYSTEM_PROMPT } from "../lib/chat.ts";
+import { handleChatRequest, SYSTEM_PROMPT, systemPrompt } from "../lib/chat.ts";
+import { loadSkills } from "../lib/skills.ts";
 import { mcpFetch } from "../lib/mcp.ts";
 import { handler } from "../routes/api/chat.ts";
 
@@ -234,16 +235,22 @@ Deno.test("chat: runner params and the system prompt without a catalog", async (
   assert.ok(Array.isArray(system));
   assert.equal(system.length, 1);
   assert.deepEqual(system[0].cache_control, { type: "ephemeral" });
-  assert.equal(system[0].text, SYSTEM_PROMPT);
+  const skills = await loadSkills();
+  assert.equal(system[0].text, systemPrompt(skills));
+  // Список навыков: имя и описание, тела в промпте нет
+  assert.ok(system[0].text.includes("* recipes: Нормы продуктов на порцию"));
+  assert.ok(!system[0].text.includes("Нормы на одну порцию"));
+  assert.ok(system[0].text.startsWith(SYSTEM_PROMPT));
   // В промпте нет ни названий товаров, ни цен, ни строк каталога
   for (const word of ["Свёкла", "Морковь", "остаток", "₽", "beetroot"]) {
     assert.ok(!system[0].text.includes(word), word);
   }
-  // Инструменты у модели есть: оба из настоящего /api/mcp
+  // Инструменты у модели есть: два из настоящего /api/mcp и локальный load_skill
   const tools = (params.tools ?? []) as Array<{ name: string }>;
   assert.deepEqual(tools.map((tool) => tool.name), [
     "search_products",
     "add_to_cart",
+    "load_skill",
   ]);
   const events = await readEvents(response);
   assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
@@ -598,4 +605,71 @@ Deno.test("chat: route handler with real env ends with 502 when the MCP server i
   const response = await handler.POST(ctx);
   assert.equal(response.status, 502);
   assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
+});
+
+Deno.test("chat: load_skill returns the body of a known skill", async () => {
+  setEnv();
+  const fake = fakeClient({
+    turns: [
+      {
+        toolCalls: [{ name: "load_skill", input: { name: "recipes" } }],
+      },
+      { chunks: ["Нормы на порцию."] },
+    ],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
+  const loaded = fake.toolResults.find((r) => r.name === "load_skill")!;
+  assert.ok(loaded.ok);
+  assert.ok(loaded.text.includes("Нормы на одну порцию, граммы:"));
+  assert.ok(loaded.text.includes("Пельмени: фарш говяжий 100"));
+});
+
+Deno.test("chat: load_skill with an unknown name is a tool error", async () => {
+  setEnv();
+  const fake = fakeClient({
+    turns: [
+      {
+        toolCalls: [{ name: "load_skill", input: { name: "nope" } }],
+      },
+      { chunks: ["Такого навыка нет."] },
+    ],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
+  const loaded = fake.toolResults.find((r) => r.name === "load_skill")!;
+  assert.ok(!loaded.ok);
+  assert.ok(loaded.text.includes("nope"));
+});
+
+Deno.test("chat: load_skill never turns the name into a file path", async () => {
+  setEnv();
+  const fake = fakeClient({
+    turns: [
+      {
+        toolCalls: [{
+          name: "load_skill",
+          input: { name: "../data/lavka.db" },
+        }],
+      },
+      { chunks: ["Не выйдет."] },
+    ],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
+  const loaded = fake.toolResults.find((r) => r.name === "load_skill")!;
+  // Имя — неизвестный навык, а не путь: инструмент вернул ошибку
+  assert.ok(!loaded.ok);
 });

@@ -14,6 +14,7 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import type { CartLine } from "./cart.ts";
+import { loadSkills, type Skill } from "./skills.ts";
 
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
@@ -73,10 +74,62 @@ export const SYSTEM_PROMPT = [
   "Вы помощник магазина продуктов «Лавка».",
   "Каталога у вас нет: товары ищите инструментом search_products. Не называйте товары, цены и остатки, которых не вернул поиск.",
   "Каждый нужный покупателю товар положите в корзину инструментом add_to_cart. Количество — целое число упаковок: нужные граммы делите на вес упаковки и округляйте вверх.",
+  "Товар попадает в корзину только вызовом add_to_cart. Не пишите, что положили товар, пока не получили результат этого вызова.",
   "Если подходящего товара нет, скажите об этом.",
   "Корзину покупатель подтверждает кнопкой на сайте.",
   "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
 ].join("\n");
+
+// К списку правил добавляется список навыков: имя и описание, без тел.
+// Тела модель получает инструментом load_skill
+export function systemPrompt(skills: Skill[]): string {
+  return [
+    SYSTEM_PROMPT,
+    "",
+    "Навыки (загрузите нужный инструментом load_skill):",
+    ...skills.map((skill) => `* ${skill.name}: ${skill.description}`),
+  ].join("\n");
+}
+
+type RunnableTool = ReturnType<typeof mcpTools>[number];
+
+export const LOAD_SKILL_DESCRIPTION =
+  "Загружает текст навыка. Имя навыка берите из списка навыков в системном промпте, " +
+  "передавайте только имя, без пути.";
+
+// Локальный инструмент: имя из запроса модели ищется только среди загруженных
+// навыков и никогда не становится частью пути к файлу
+function loadSkillTool(skills: Skill[]): RunnableTool {
+  const byName = new Map(skills.map((skill) => [skill.name, skill]));
+  const tool = {
+    name: "load_skill",
+    description: LOAD_SKILL_DESCRIPTION,
+    input_schema: {
+      type: "object" as const,
+      properties: {
+        name: {
+          type: "string" as const,
+          description: "Имя навыка из системного промпта",
+        },
+      },
+      required: ["name"],
+    },
+    parse: (content: unknown) => content,
+    run: (input: unknown) => {
+      const name = (input as { name?: unknown } | null | undefined)?.name;
+      const skill = typeof name === "string" ? byName.get(name) : undefined;
+      if (!skill) {
+        throw new Error(
+          `Навыка «${
+            String(name)
+          }» нет. Загрузите один из навыков из системного промпта.`,
+        );
+      }
+      return skill.body;
+    },
+  };
+  return tool as RunnableTool;
+}
 
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
@@ -131,6 +184,17 @@ export async function handleChatRequest(
     );
   }
 
+  // Навыки загружаем на каждый запрос: битый SKILL.md — ошибка с именем файла
+  let skills: Skill[];
+  try {
+    skills = await loadSkills();
+  } catch (error) {
+    const message = error instanceof Error
+      ? error.message
+      : "Навыки не загружены";
+    return json(500, { error: message });
+  }
+
   const client = deps.client ??
     new Anthropic({
       baseURL: baseUrl,
@@ -183,6 +247,8 @@ export async function handleChatRequest(
       },
     };
     tools = mcpTools(listed.tools, toolClient);
+    // Третий инструмент — локальный load_skill, не MCP
+    tools.push(loadSkillTool(skills));
   } catch {
     await mcpClient.close();
     return json(502, { error: "Помощник недоступен" });
@@ -192,7 +258,7 @@ export async function handleChatRequest(
   // одинаково для каждого запроса, модельный сервер кэширует его префикс
   const system: Anthropic.TextBlockParam[] = [{
     type: "text",
-    text: SYSTEM_PROMPT,
+    text: systemPrompt(skills),
     cache_control: { type: "ephemeral" },
   }];
 
