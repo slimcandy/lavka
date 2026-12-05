@@ -1,12 +1,19 @@
 // Вся логика помощника. Маршрут routes/api/chat.ts только вызывает handleChatRequest.
-// Клиент SDK можно подменить через второй аргумент — так тесты не ходят в модель.
+// Клиент SDK и транспорт MCP можно подменить через аргумент — так тесты не
+// ходят в модель и говорят с настоящим /api/mcp через свой fetch.
 // Ответ идёт стримом SSE: thinking, text (дельты), done или error.
+// Корзина — результат успешных вызовов add_to_cart по MCP: повторный вызов
+// заменяет прежнее количество, строка одна на товар.
 
 import Anthropic from "@anthropic-ai/sdk";
+import { mcpTools } from "@anthropic-ai/sdk/helpers/beta/mcp";
+import {
+  Client,
+  StreamableHTTPClientTransport,
+  type Transport,
+} from "@modelcontextprotocol/client";
 import { z } from "zod";
-import { catalogText, systemPrompt } from "./catalog.ts";
-import { getProducts } from "./db.ts";
-import { CART_MARKER, parseCartReply } from "./cart-reply.ts";
+import type { CartLine } from "./cart.ts";
 
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
@@ -15,6 +22,9 @@ const CONTENT_MAX = 2000;
 // а не контекстным окном модели: длинный разговор должен отказывать раньше,
 // чем покупатель устанет ждать.
 const PROMPT_TOKEN_LIMIT = 16_000;
+
+// Итераций цикла «модель → инструменты» не больше восьми
+const MAX_ITERATIONS = 8;
 
 // Лимит 2000 символов действует только на сообщения покупателя: ответы
 // помощника возвращаются в историю и могут быть длиннее
@@ -57,13 +67,24 @@ const requestBody = z.object({
     ),
 });
 
+// Системный промпт — ровно эти строки; каталога в нём нет, товары модель
+// ищет инструментом search_products
+export const SYSTEM_PROMPT = [
+  "Вы помощник магазина продуктов «Лавка».",
+  "Каталога у вас нет: товары ищите инструментом search_products. Не называйте товары, цены и остатки, которых не вернул поиск.",
+  "Каждый нужный покупателю товар положите в корзину инструментом add_to_cart. Количество — целое число упаковок: нужные граммы делите на вес упаковки и округляйте вверх.",
+  "Если подходящего товара нет, скажите об этом.",
+  "Корзину покупатель подтверждает кнопкой на сайте.",
+  "Отвечайте по-русски простым текстом, без Markdown: без звёздочек, решёток и списков.",
+].join("\n");
+
 export type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export interface ChatDeps {
   // Подставной клиент для тестов; в проде создаётся из переменных окружения
   client?: Anthropic;
-  // Подставной каталог для тестов; в проде базы и читается на каждый запрос
-  catalog?: () => string;
+  // Подставной транспорт MCP для тестов; в проде — адрес из LAVKA_MCP_URL
+  transport?: Transport;
 }
 
 function json(status: number, body: { error: string }): Response {
@@ -75,16 +96,6 @@ function json(status: number, body: { error: string }): Response {
 
 function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-}
-
-// Длина хвоста строки, который может быть началом маркера: этот хвост держим
-// про запас до следующей порции, иначе кусок маркера уйдёт покупателю
-function markerPrefixLength(text: string): number {
-  const max = Math.min(CART_MARKER.length - 1, text.length);
-  for (let len = max; len > 0; len--) {
-    if (text.endsWith(CART_MARKER.slice(0, len))) return len;
-  }
-  return 0;
 }
 
 export async function handleChatRequest(
@@ -109,12 +120,13 @@ export async function handleChatRequest(
   const baseUrl = Deno.env.get("LAVKA_BASE_URL");
   const model = Deno.env.get("LAVKA_MODEL");
   const apiKey = Deno.env.get("LAVKA_API_KEY");
-  if (!baseUrl || !model || !apiKey) {
+  const mcpUrl = Deno.env.get("LAVKA_MCP_URL");
+  if (!baseUrl || !model || !apiKey || !mcpUrl) {
     return json(
       503,
       {
         error:
-          "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL и LAVKA_API_KEY",
+          "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL, LAVKA_API_KEY и LAVKA_MCP_URL",
       },
     );
   }
@@ -127,11 +139,60 @@ export async function handleChatRequest(
       maxRetries: 0,
     });
 
+  // MCP-клиент на каждый запрос: сервер не хранит состояние.
+  // Пин на ревизию 2026-07-28: сервер принимает только её
+  const mcpClient = new Client(
+    { name: "lavka-chat", version: "1.0.0" },
+    { versionNegotiation: { mode: { pin: "2026-07-28" } } },
+  );
+  const transport = deps.transport ??
+    new StreamableHTTPClientTransport(new URL(mcpUrl));
+  try {
+    await mcpClient.connect(transport);
+  } catch {
+    return json(502, { error: "Помощник недоступен" });
+  }
+
+  let tools: ReturnType<typeof mcpTools>;
+  // Успешные вызовы add_to_cart: строка на товар, последнее количество
+  const cart = new Map<string, CartLine>();
+  try {
+    const listed = await mcpClient.listTools();
+    // Инструменты оборачиваем: успешный add_to_cart записываем в корзину
+    const toolClient = {
+      callTool: async (
+        params: { name: string; arguments?: Record<string, unknown> },
+      ) => {
+        const result = await mcpClient.callTool(params);
+        if (params.name === "add_to_cart" && !result.isError) {
+          const text = result.content
+            .filter((block): block is { type: "text"; text: string } =>
+              block.type === "text"
+            )
+            .map((block) => block.text)
+            .join("");
+          try {
+            const item = JSON.parse(text) as CartLine;
+            cart.set(item.id, item);
+          } catch {
+            // Не JSON: считаем, что товара в корзине нет
+          }
+        }
+        // Возвращаем только то, что читает mcpTools: контент и признак ошибки
+        return { content: result.content, isError: result.isError };
+      },
+    };
+    tools = mcpTools(listed.tools, toolClient);
+  } catch {
+    await mcpClient.close();
+    return json(502, { error: "Помощник недоступен" });
+  }
+
   // Системный промпт — один текстовый блок с cache_control: начало промпта
   // одинаково для каждого запроса, модельный сервер кэширует его префикс
   const system: Anthropic.TextBlockParam[] = [{
     type: "text",
-    text: systemPrompt((deps.catalog ?? catalogText)()),
+    text: SYSTEM_PROMPT,
     cache_control: { type: "ephemeral" },
   }];
 
@@ -146,14 +207,17 @@ export async function handleChatRequest(
     });
     inputTokens = counted.input_tokens;
   } catch {
+    await mcpClient.close();
     return json(502, { error: "Помощник недоступен" });
   }
   if (inputTokens > PROMPT_TOKEN_LIMIT) {
+    await mcpClient.close();
     return json(413, { error: "Разговор слишком длинный. Начните новый." });
   }
 
   // SDK ещё не знает про temperature/top_p/top_k в этой перегрузке,
-  // но эти поля нужны модели: кладём их в объект и передаём как есть
+  // но эти поля нужны модели: кладём их в объект и передаём как есть.
+  // thread: false — модельный сервер не хранит историю, шлём её целиком
   const params = {
     model,
     max_tokens: 8192,
@@ -161,14 +225,17 @@ export async function handleChatRequest(
     output_config: { effort: "low" as const },
     system,
     messages,
+    tools,
     temperature: 1.0,
     top_p: 0.95,
     top_k: 20,
+    thread: false as const,
+    stream: true as const,
+    max_iterations: MAX_ITERATIONS,
   };
-
-  const stream = client.messages.stream(
-    params as Anthropic.MessageStreamParams,
-  );
+  const runner = client.beta.messages.toolRunner(
+    params as Anthropic.Beta.Messages.BetaToolRunnerParams,
+  ) as Anthropic.Beta.Messages.BetaToolRunner<true>;
 
   const encoder = new TextEncoder();
   const body = new ReadableStream<Uint8Array>({
@@ -176,78 +243,69 @@ export async function handleChatRequest(
       const emit = (event: string, data: unknown) =>
         controller.enqueue(encoder.encode(sse(event, data)));
 
-      // Весь текст ответа целиком — для parseCartReply в событии done
-      let fullText = "";
-      // Хвост, который может быть началом маркера, ещё не отправленный покупателю
-      let pending = "";
-      // Маркер уже найден: дальше идёт корзина, её покупателю не показываем
-      let markerPassed = false;
       let thinkingSent = false;
-
-      const forward = (delta: string) => {
-        fullText += delta;
-        if (markerPassed) return;
-        const combined = pending + delta;
-        pending = "";
-        const markerAt = combined.indexOf(CART_MARKER);
-        if (markerAt !== -1) {
-          markerPassed = true;
-          const safe = combined.slice(0, markerAt);
-          if (safe !== "") emit("text", { delta: safe });
-          return;
-        }
-        const hold = markerPrefixLength(combined);
-        pending = combined.slice(combined.length - hold);
-        const safe = combined.slice(0, combined.length - hold);
-        if (safe !== "") emit("text", { delta: safe });
-      };
-
-      // Текст размышлений на сервере не оставляем: покупателю передаём только
-      // факт, что модель задумалась
-      stream.on("thinking", () => {
-        if (!thinkingSent) {
-          thinkingSent = true;
-          emit("thinking", {});
-        }
-      });
-      stream.on("text", forward);
+      let lastMessage: Anthropic.Beta.Messages.BetaMessage | null = null;
 
       try {
-        await stream.done();
-        // После каждого сгенерированного ответа — строка с расходом токенов
-        // и попаданиями в кэш промпта
-        const final = await stream.finalMessage();
-        const usage = final.usage;
-        const cached = usage.cache_read_input_tokens ?? 0;
-        const promptTokens = usage.input_tokens + cached +
-          (usage.cache_creation_input_tokens ?? 0);
-        console.log(
-          `[chat] prompt=${promptTokens} cached=${cached} output=${usage.output_tokens} stop=${
-            final.stop_reason ?? "null"
-          }`,
-        );
-        // Маркера не было: державшийся хвост — обычная часть ответа, отдаём её
-        if (!markerPassed && pending !== "") emit("text", { delta: pending });
-        pending = "";
-        if (fullText.trim() === "") {
-          emit("error", { error: "Помощник не ответил" });
-        } else {
-          const result = parseCartReply(fullText, getProducts());
-          // Пустой массив корзины — корзины нет вовсе: ключа cart не будет
-          if ("cart" in result && result.cart.length === 0) {
-            emit("done", { reply: result.reply });
-          } else {
-            emit("done", result);
-          }
+        // Цикл крутится внутри toolRunner: он и инструменты исполняет,
+        // и следующий запрос модели отправляет
+        for await (const turn of runner) {
+          // Текст размышлений на сервере не оставляем: покупателю передаём
+          // только факт, что модель задумалась
+          turn.on("thinking", () => {
+            if (!thinkingSent) {
+              thinkingSent = true;
+              emit("thinking", {});
+            }
+          });
+          turn.on("text", (delta: string) => emit("text", { delta }));
+          const final = await turn.finalMessage();
+          // После каждого сгенерированного ответа — строка с расходом
+          // токенов и попаданиями в кэш промпта
+          const usage = final.usage;
+          const cached = usage.cache_read_input_tokens ?? 0;
+          const promptTokens = usage.input_tokens + cached +
+            (usage.cache_creation_input_tokens ?? 0);
+          console.log(
+            `[chat] prompt=${promptTokens} cached=${cached} output=${usage.output_tokens} stop=${
+              final.stop_reason ?? "null"
+            }`,
+          );
+          lastMessage = final;
         }
       } catch (error) {
+        await mcpClient.close();
         const message = error instanceof Anthropic.APIConnectionTimeoutError
           ? "Помощник не успел ответить"
           : "Помощник недоступен";
         emit("error", { error: message });
-      } finally {
         controller.close();
+        return;
       }
+
+      await mcpClient.close();
+
+      // Ответ — текст последнего сообщения модели; пустой ответ или цикл,
+      // остановившийся на вызове инструмента, — ошибка
+      const reply = lastMessage
+        ? lastMessage.content
+          .filter((block): block is Anthropic.Beta.Messages.BetaTextBlock =>
+            block.type === "text"
+          )
+          .map((block) => block.text)
+          .join("")
+        : "";
+      if (reply.trim() === "" || lastMessage?.stop_reason === "tool_use") {
+        emit("error", { error: "Помощник не ответил" });
+      } else {
+        const cartLines = [...cart.values()];
+        // Пустая корзина — корзины нет вовсе: ключа cart не будет
+        emit(
+          "done",
+          cartLines.length > 0 ? { reply, cart: cartLines } : { reply },
+        );
+      }
+      controller.close();
     },
   });
 

@@ -1,5 +1,7 @@
 // Чистая логика корзины: без DOM, без localStorage, легко тестировать.
 
+import { formatPrice } from "./format.ts";
+
 export interface CartLine {
   id: string;
   name: string;
@@ -61,6 +63,13 @@ export function changeQty(
 // Сумма количеств: заголовок «В корзине: N товаров»
 export function cartCount(lines: CartLine[]): number {
   return lines.reduce((sum, line) => sum + line.qty, 0);
+}
+
+// Строка списка под ответом: «Морковь × 2 — 110 ₽» (пробел перед ₽ неразрывный).
+export function cartLineText(line: CartLine): string {
+  return `${line.name} × ${line.qty} — ${
+    formatPrice(line.priceKopecks * line.qty)
+  }`;
 }
 
 export function cartTotalKopecks(lines: CartLine[]): number {

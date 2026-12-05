@@ -43,7 +43,10 @@
     "zod": "npm:zod@4",
     "@types/node": "npm:@types/node@24",
     "npm:lefthook": "npm:lefthook@2.2.4",
-    "@earendil-works/pi-coding-agent": "npm:@earendil-works/pi-coding-agent@1.8.0"
+    "@earendil-works/pi-coding-agent": "npm:@earendil-works/pi-coding-agent@1.8.0",
+    "@modelcontextprotocol/server": "npm:@modelcontextprotocol/server@2",
+    "@modelcontextprotocol/client": "npm:@modelcontextprotocol/client@2",
+    "@anthropic-ai/sdk/helpers/beta/mcp": "npm:@anthropic-ai/sdk@1/helpers/beta/mcp"
   },
   "compilerOptions": {
     "lib": [

@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BubbleIcon, CrossIcon, PlaneIcon } from "../components/icons.tsx";
-import { cartLineText } from "../lib/cart-reply.ts";
-import type { CartLine } from "../lib/cart.ts";
-import { addMany } from "../lib/cart.ts";
+import { addMany, type CartLine, cartLineText } from "../lib/cart.ts";
 import { cart } from "./cart-store.ts";
 
 // Клиент сдаётся через 130 с: чуть больше, чем 120 с таймаут внутри SDK
@@ -17,8 +15,6 @@ interface ChatMessage {
 interface DisplayEntry extends ChatMessage {
   isError?: boolean;
   cart?: CartLine[];
-  // Показываем покупателю только серую строку, причина остаётся в ответе сервера
-  cartFailed?: boolean;
   // Корзина уже добавлена на витрину: кнопка выключена и надписана
   cartAdded?: boolean;
   // Разговор стал слишком длинным (413): показываем кнопку «Начать заново»
@@ -125,8 +121,6 @@ export default function ChatWindow() {
       const entry: DisplayEntry = { role: "assistant", content: payload.reply };
       if (Array.isArray(payload.cart)) {
         entry.cart = payload.cart;
-      } else if (typeof payload.cartError === "string") {
-        entry.cartFailed = true;
       }
       setDraft(null);
       setHistory((prev) => [...prev, entry]);
@@ -239,11 +233,6 @@ export default function ChatWindow() {
                   >
                     Начать заново
                   </button>
-                )}
-                {entry.cartFailed && (
-                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
-                    Корзину собрать не получилось, уточните запрос.
-                  </p>
                 )}
                 {entry.cart && (
                   <div class="mt-2 space-y-1">
