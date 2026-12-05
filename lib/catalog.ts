@@ -4,7 +4,8 @@
 import { formatPrice } from "./format.ts";
 import { getProducts, type Product } from "./db.ts";
 
-// Строка товара в промпте: id | название | фасовка | цена | остаток.
+// Строка товара в промпте: id | название | фасовка | цена. Остатка тут нет:
+// он меняется с каждой покупкой и ломает кэш префикса промпта.
 // Цена — через тот же formatPrice, что и на витрине (U+00A0 перед ₽).
 export function formatProductLine(product: Product): string {
   return [
@@ -12,7 +13,6 @@ export function formatProductLine(product: Product): string {
     product.name,
     product.unit,
     formatPrice(product.price_kopecks),
-    `остаток ${product.stock}`,
   ].join(" | ");
 }
 
@@ -28,8 +28,7 @@ export function catalogText(): string {
   return sortProducts(getProducts()).map(formatProductLine).join("\n");
 }
 
-export const CATALOG_HEADER =
-  "Каталог (id | название | фасовка | цена | остаток):";
+export const CATALOG_HEADER = "Каталог (id | название | фасовка | цена):";
 
 export function systemPrompt(catalog: string): string {
   return [

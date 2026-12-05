@@ -127,7 +127,13 @@ export async function handleChatRequest(
       maxRetries: 0,
     });
 
-  const system = systemPrompt((deps.catalog ?? catalogText)());
+  // Системный промпт — один текстовый блок с cache_control: начало промпта
+  // одинаково для каждого запроса, модельный сервер кэширует его префикс
+  const system: Anthropic.TextBlockParam[] = [{
+    type: "text",
+    text: systemPrompt((deps.catalog ?? catalogText)()),
+    cache_control: { type: "ephemeral" },
+  }];
 
   // Считаем токены ровно того, что пойдёт модели: системного промпта и
   // сообщений. Отказываем до генерации, а не после начала ожидания
@@ -208,6 +214,18 @@ export async function handleChatRequest(
 
       try {
         await stream.done();
+        // После каждого сгенерированного ответа — строка с расходом токенов
+        // и попаданиями в кэш промпта
+        const final = await stream.finalMessage();
+        const usage = final.usage;
+        const cached = usage.cache_read_input_tokens ?? 0;
+        const promptTokens = usage.input_tokens + cached +
+          (usage.cache_creation_input_tokens ?? 0);
+        console.log(
+          `[chat] prompt=${promptTokens} cached=${cached} output=${usage.output_tokens} stop=${
+            final.stop_reason ?? "null"
+          }`,
+        );
         // Маркера не было: державшийся хвост — обычная часть ответа, отдаём её
         if (!markerPassed && pending !== "") emit("text", { delta: pending });
         pending = "";

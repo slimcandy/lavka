@@ -31,6 +31,11 @@ interface StreamSpec {
   // Результат countTokens: число входных токенов или ошибка подсчёта
   inputTokens?: number;
   countTokensError?: Error;
+  // Итоговое сообщение стрима: usage и stop_reason для строки лога
+  final?: {
+    usage: Anthropic.Usage;
+    stop_reason: Anthropic.StopReason | null;
+  };
 }
 
 interface FakeClient {
@@ -73,6 +78,16 @@ function fakeClient(spec: StreamSpec): FakeClient {
             }
             return spec.error ? Promise.reject(spec.error) : Promise.resolve();
           },
+          finalMessage: () =>
+            Promise.resolve({
+              usage: spec.final?.usage ?? {
+                input_tokens: 100,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+                output_tokens: 10,
+              },
+              stop_reason: spec.final?.stop_reason ?? "end_turn",
+            }),
         };
         return stream;
       },
@@ -115,7 +130,7 @@ Deno.test("chat: stream params and system prompt with the injected catalog", asy
   const response = await handleChatRequest(chatRequest(windowBody), {
     client: fake.client,
     // Каталог подменяем так же, как клиент SDK — базу не трогаем
-    catalog: () => "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
+    catalog: () => "beetroot | Свёкла | 1 кг | 59\u00A0₽",
   });
   const params = fake.params()!;
   assert.equal(params.model, "test-model");
@@ -125,11 +140,18 @@ Deno.test("chat: stream params and system prompt with the injected catalog", asy
   assert.equal(params.temperature, 1.0);
   assert.equal(params.top_p, 0.95);
   assert.equal(params.top_k, 20);
-  const system = params.system as string;
-  assert.ok(system.includes("beetroot | Свёкла"));
-  assert.ok(system.startsWith("Вы помощник магазина продуктов «Лавка»."));
+  // Системный промпт — ровно один текстовый блок с кэшированием
+  const system = params.system as Anthropic.TextBlockParam[];
+  assert.ok(Array.isArray(system));
+  assert.equal(system.length, 1);
+  assert.deepEqual(system[0].cache_control, { type: "ephemeral" });
   assert.ok(
-    system.includes("Каталог (id | название | фасовка | цена | остаток):"),
+    system[0].text.startsWith("Вы помощник магазина продуктов «Лавка»."),
+  );
+  assert.ok(system[0].text.includes("beetroot | Свёкла"));
+  assert.ok(!system[0].text.includes("остаток"));
+  assert.ok(
+    system[0].text.includes("Каталог (id | название | фасовка | цена):"),
   );
   const events = await readEvents(response);
   assert.deepEqual(
@@ -366,6 +388,39 @@ Deno.test("chat: a long assistant reply in history is accepted", async () => {
   assert.equal(response.status, 200);
   const events = await readEvents(response);
   assert.deepEqual(events.map((e) => e.event), ["text", "done"]);
+});
+
+Deno.test("chat: the system text is byte-identical for two different requests", async () => {
+  setEnv();
+  const fake = fakeClient({ chunks: ["ок"] });
+  await handleChatRequest(chatRequest(windowBody), { client: fake.client });
+  const first = structuredClone(fake.params()!.system);
+  // Совсем другой запрос: системный текст не зависит от сообщения покупателя
+  const fake2 = fakeClient({ chunks: ["ок"] });
+  await handleChatRequest(
+    chatRequest({ messages: [{ role: "user", content: "А что ещё есть?" }] }),
+    { client: fake2.client },
+  );
+  assert.deepEqual(fake2.params()!.system, first);
+  // И в нём нет остатков: они меняются с каждой покупкой
+  const text = (fake2.params()!.system as Anthropic.TextBlockParam[])[0].text;
+  assert.ok(!text.includes("остаток"));
+});
+
+Deno.test("chat: a quantity above stock is still a cart error", async () => {
+  setEnv();
+  // У моркови остаток 50, просим 500: корзина отклоняется проверкой остатка
+  const fake = fakeClient({
+    chunks: ['Готово.\nКОРЗИНА: [{"id": "carrots", "количество": 500}]'],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const done = events.find((e) => e.event === "done")!;
+  assert.equal(done.data.reply, "Готово.");
+  assert.ok(typeof done.data.cartError === "string");
+  assert.ok(!("cart" in done.data));
 });
 
 Deno.test("chat: route handler with real env ends with 502 when the count fails", async () => {

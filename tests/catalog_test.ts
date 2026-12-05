@@ -29,7 +29,7 @@ Deno.test("catalog: 5900 kopecks format as «59 ₽»", () => {
   // Intl ставит неразрывный пробел (U+00A0) перед символом валюты
   assert.equal(
     formatProductLine(product()),
-    "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
+    "beetroot | Свёкла | 1 кг | 59\u00A0₽",
   );
 });
 
@@ -50,17 +50,17 @@ Deno.test("catalog: catalogText has one line per product, sorted", () => {
   const lines = catalogText().split("\n");
   assert.equal(lines.length, 30);
   assert.ok(
-    lines.includes("beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40"),
+    lines.includes("beetroot | Свёкла | 1 кг | 59\u00A0₽"),
   );
+  // Остатков в каталоге промпта нет: они ломают кэш префикса
+  for (const line of lines) assert.ok(!line.includes("остаток"));
   // Сортировка устойчивая: категория, затем id (см. sortProducts)
   const expected = sortProducts(getProducts()).map(formatProductLine);
   assert.deepEqual(lines, expected);
 });
 
 Deno.test("catalog: systemPrompt has the fixed header and the catalog", () => {
-  const prompt = systemPrompt(
-    "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
-  );
+  const prompt = systemPrompt("beetroot | Свёкла | 1 кг | 59\u00A0₽");
   assert.equal(
     prompt,
     [
@@ -70,7 +70,7 @@ Deno.test("catalog: systemPrompt has the fixed header and the catalog", () => {
       'Затем с новой строки напишите КОРЗИНА: и JSON-массив, например [{"id": "carrots", "количество": 2}].',
       "",
       CATALOG_HEADER,
-      "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
+      "beetroot | Свёкла | 1 кг | 59\u00A0₽",
     ].join("\n"),
   );
 });
