@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BubbleIcon, CrossIcon, PlaneIcon } from "../components/icons.tsx";
 import { addMany, type CartLine, cartLineText } from "../lib/cart.ts";
-import { cart } from "./cart-store.ts";
+import { cart, cartId } from "./cart-store.ts";
 
 // Клиент сдаётся через 130 с: чуть больше, чем 120 с таймаут внутри SDK
 const TIMEOUT_MS = 130_000;
@@ -65,7 +65,7 @@ export default function ChatWindow() {
       const response = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ messages: sent }),
+        body: JSON.stringify({ cartId: cartId.value, messages: sent }),
         signal: controller.signal,
       });
       // Ошибки запроса (400, 413, 502, 503) приходят всё так же обычным JSON

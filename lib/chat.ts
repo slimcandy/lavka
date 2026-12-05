@@ -14,8 +14,18 @@ import {
 } from "@modelcontextprotocol/client";
 import { z } from "zod";
 import type { CartLine } from "./cart.ts";
+import { isCartId } from "./cart.ts";
 import { parseVerdict, REFUSAL, safePrefix, shapeBreak } from "./guard.ts";
+import { NOT_FOUND_MESSAGE } from "./mcp.ts";
 import { loadSkills, type Skill, skillsDir } from "./skills.ts";
+import {
+  beginChat,
+  type ChatTelemetry,
+  currentToolSpan,
+  runInChatSpan,
+  sdkCallOptions,
+  toolLoopOptions,
+} from "./telemetry.ts";
 
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
@@ -54,6 +64,11 @@ const assistantMessage = z.object({
 });
 
 const requestBody = z.object({
+  // Номер корзины покупатель сообщает в каждом запросе: по нему поддержка
+  // находит запись запроса в наблюдении
+  cartId: z.string({ error: "Нужен номер корзины" }).refine(isCartId, {
+    error: "Неверный номер корзины",
+  }),
   messages: z
     .array(
       z.union([userMessage, assistantMessage], { error: roleError.error }),
@@ -144,12 +159,16 @@ async function guardVerdict(
   client: Anthropic,
   model: string,
   text: string,
+  callOptions: ReturnType<typeof sdkCallOptions>,
 ): Promise<string> {
-  const message = await client.messages.create({
-    model,
-    max_tokens: 128,
-    messages: [{ role: "user", content: text }],
-  });
+  const message = await client.messages.create(
+    {
+      model,
+      max_tokens: 128,
+      messages: [{ role: "user", content: text }],
+    },
+    callOptions,
+  );
   return message.content
     .filter((block): block is Anthropic.TextBlock => block.type === "text")
     .map((block) => block.text)
@@ -176,23 +195,50 @@ function sse(event: string, data: unknown): string {
   return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
-export async function handleChatRequest(
+// Число строк-товаров в ответе search_products; «ничего не найдено» — ноль.
+// Сами строки поиска в наблюдение не идут: там может быть запрос модели
+function countFound(content: readonly { type: string }[]): number {
+  const text = content
+    .filter((block): block is { type: "text"; text: string } =>
+      block.type === "text"
+    )
+    .map((block) => block.text)
+    .join("");
+  if (text === "" || text === NOT_FOUND_MESSAGE) return 0;
+  return text.split("\n").length;
+}
+
+export function handleChatRequest(
   request: Request,
   deps: ChatDeps = {},
+): Promise<Response> {
+  const tel = beginChat();
+  // Весь запрос идёт в контексте своего span: вызовы SDK и инструменты
+  // становятся его детьми, и один запрос читается как одно дерево
+  return runInChatSpan(tel, () => chatRequest(request, deps, tel));
+}
+
+async function chatRequest(
+  request: Request,
+  deps: ChatDeps,
+  tel: ChatTelemetry,
 ): Promise<Response> {
   let unknown: unknown;
   try {
     unknown = await request.json();
   } catch {
+    tel.finish("error");
     return json(400, { error: "Тело запроса должно быть корректным JSON" });
   }
 
   const parsed = requestBody.safeParse(unknown);
   if (!parsed.success) {
     const reason = parsed.error.issues[0]?.message ?? "Неверный запрос";
+    tel.finish("error");
     return json(400, { error: reason });
   }
-  const messages = parsed.data.messages;
+  const { cartId, messages } = parsed.data;
+  tel.setCartId(cartId);
 
   // Настройки только из окружения, значений по умолчанию в коде нет
   const baseUrl = Deno.env.get("LAVKA_BASE_URL");
@@ -201,6 +247,7 @@ export async function handleChatRequest(
   const guardModel = Deno.env.get("LAVKA_GUARD_MODEL");
   const mcpUrl = Deno.env.get("LAVKA_MCP_URL");
   if (!baseUrl || !model || !guardModel || !apiKey || !mcpUrl) {
+    tel.finish("error");
     return json(
       503,
       {
@@ -220,6 +267,7 @@ export async function handleChatRequest(
       "[skills] load failed:",
       error instanceof Error ? error.message : String(error),
     );
+    tel.finish("error");
     return json(502, { error: "Помощник недоступен" });
   }
 
@@ -234,24 +282,34 @@ export async function handleChatRequest(
   // Классификатор идёт раньше всего, что тратит время модели: до MCP и до
   // подсчёта токенов. Пройдёт только Safe; всё остальное — отказ
   let verdict;
+  // Отсчёт времени до первого текста и до конца ответа — отсюда, до проверки
+  tel.markGuardStart();
   try {
     const last = messages[messages.length - 1];
     verdict = parseVerdict(
-      await guardVerdict(client, guardModel, last.content),
+      await guardVerdict(
+        client,
+        guardModel,
+        last.content,
+        sdkCallOptions(cartId),
+      ),
     );
   } catch (error) {
     console.log(
       "[guard] call failed:",
       error instanceof Error ? error.message : String(error),
     );
+    tel.finish("error");
     return json(502, { error: "Помощник недоступен" });
   }
+  if (verdict) tel.setGuard(verdict.safety, verdict.categories);
   if (!verdict || verdict.safety !== "Safe") {
     console.log(
       `[guard] ${verdict?.safety ?? "unknown"} ${
         verdict?.categories.join(", ") || "None"
       }`,
     );
+    tel.finish("refused-input");
     const encoder = new TextEncoder();
     return new Response(encoder.encode(sse("done", { reply: REFUSAL })), {
       headers: {
@@ -272,6 +330,7 @@ export async function handleChatRequest(
   try {
     await mcpClient.connect(transport);
   } catch {
+    tel.finish("error");
     return json(502, { error: "Помощник недоступен" });
   }
 
@@ -285,7 +344,21 @@ export async function handleChatRequest(
       callTool: async (
         params: { name: string; arguments?: Record<string, unknown> },
       ) => {
-        const result = await mcpClient.callTool(params);
+        // Атрибуты инструмента пишем на span инструмента, который создал SDK:
+        // он активен в текущем контексте во время вызова
+        const span = currentToolSpan();
+        let result;
+        try {
+          result = await mcpClient.callTool(params);
+        } catch (error) {
+          span?.setAttribute("lavka.tool.error", true);
+          throw error;
+        }
+        if (result.isError) {
+          span?.setAttribute("lavka.tool.error", true);
+        } else if (params.name === "search_products") {
+          span?.setAttribute("lavka.search.found", countFound(result.content));
+        }
         if (params.name === "add_to_cart" && !result.isError) {
           const text = result.content
             .filter((block): block is { type: "text"; text: string } =>
@@ -295,6 +368,7 @@ export async function handleChatRequest(
             .join("");
           try {
             const item = JSON.parse(text) as CartLine;
+            span?.setAttribute("lavka.product.id", item.id);
             cart.set(item.id, item);
           } catch {
             // Не JSON: считаем, что товара в корзине нет
@@ -305,10 +379,22 @@ export async function handleChatRequest(
       },
     };
     tools = mcpTools(listed.tools, toolClient);
-    // Третий инструмент — локальный load_skill, не MCP
-    tools.push(loadSkillTool(skills));
+    // Третий инструмент — локальный load_skill, не MCP. Ошибку тоже пишем
+    // на span инструмента SDK
+    const skillTool = loadSkillTool(skills);
+    const skillRun = skillTool.run;
+    skillTool.run = (input: Record<string, unknown>) => {
+      try {
+        return skillRun(input);
+      } catch (error) {
+        currentToolSpan()?.setAttribute("lavka.tool.error", true);
+        throw error;
+      }
+    };
+    tools.push(skillTool);
   } catch {
     await mcpClient.close();
+    tel.finish("error");
     return json(502, { error: "Помощник недоступен" });
   }
 
@@ -324,18 +410,23 @@ export async function handleChatRequest(
   // сообщений. Отказываем до генерации, а не после начала ожидания
   let inputTokens: number;
   try {
-    const counted = await client.messages.countTokens({
-      model,
-      system,
-      messages,
-    });
+    const counted = await client.messages.countTokens(
+      {
+        model,
+        system,
+        messages,
+      },
+      sdkCallOptions(cartId),
+    );
     inputTokens = counted.input_tokens;
   } catch {
     await mcpClient.close();
+    tel.finish("error");
     return json(502, { error: "Помощник недоступен" });
   }
   if (inputTokens > PROMPT_TOKEN_LIMIT) {
     await mcpClient.close();
+    tel.finish("error");
     return json(413, { error: "Разговор слишком длинный. Начните новый." });
   }
 
@@ -359,6 +450,9 @@ export async function handleChatRequest(
   };
   const runner = client.beta.messages.toolRunner(
     params as Anthropic.Beta.Messages.BetaToolRunnerParams,
+    // Номер корзины как conversation id и жёсткие 120 с: зависший вызов
+    // всё равно кончит свои spans
+    toolLoopOptions(cartId),
   ) as Anthropic.Beta.Messages.BetaToolRunner<true>;
 
   const encoder = new TextEncoder();
@@ -396,14 +490,17 @@ export async function handleChatRequest(
             if (reason === null) {
               sentText = candidate;
               emit("text", { delta });
+              tel.noteFirstToken();
               return;
             }
             const prefix = safePrefix(candidate);
             if (prefix.length > sentText.length) {
               emit("text", { delta: prefix.slice(sentText.length) });
+              tel.noteFirstToken();
             }
             sentText = prefix;
             blocked = reason;
+            tel.setOutputCut(reason);
             console.log(`[output] ${reason}`);
             turn.abort();
           });
@@ -427,6 +524,7 @@ export async function handleChatRequest(
         // тот же — отказ вместо текста, корзины нет
         if (blocked !== null) {
           emit("done", { reply: REFUSAL });
+          tel.finish("refused-output");
           controller.close();
           return;
         }
@@ -434,6 +532,7 @@ export async function handleChatRequest(
           ? "Помощник не успел ответить"
           : "Помощник недоступен";
         emit("error", { error: message });
+        tel.finish("error");
         controller.close();
         return;
       }
@@ -452,12 +551,20 @@ export async function handleChatRequest(
         : "";
       if (reply.trim() === "" || lastMessage?.stop_reason === "tool_use") {
         emit("error", { error: "Помощник не ответил" });
+        tel.finish("error");
       } else {
         const cartLines = [...cart.values()];
         // Пустая корзина — корзины нет вовсе: ключа cart не будет
         emit(
           "done",
           cartLines.length > 0 ? { reply, cart: cartLines } : { reply },
+        );
+        tel.finish(
+          lastMessage?.stop_reason === "max_tokens"
+            ? "max_tokens"
+            : cartLines.length > 0
+            ? "cart"
+            : "no-cart",
         );
       }
       controller.close();
