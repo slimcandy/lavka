@@ -22,118 +22,242 @@ const windowBody = {
   messages: [{ role: "user", content: "Сколько стоит молоко?" }],
 };
 
-function fakeClient(result: unknown, error?: Error): Anthropic {
-  return {
-    messages: {
-      create: () => error ? Promise.reject(error) : Promise.resolve(result),
-    },
-  } as unknown as Anthropic;
+// Подставной SDK-стрим: дельты текста и размышлений выдаются до завершения,
+// ошибка (если задана) приходит вместо успешного конца стрима
+interface StreamSpec {
+  chunks?: string[];
+  thinkingChunks?: string[];
+  error?: Error;
 }
 
-const textResult = (text: string | null, stopReason = "end_turn") => ({
-  content: text === null
-    ? [{ type: "tool_use", id: "1", name: "x", input: {} }]
-    : [
-      { type: "text", text },
-    ],
-  stop_reason: stopReason,
-});
+interface FakeClient {
+  client: Anthropic;
+  params: () => Record<string, unknown> | undefined;
+}
 
-Deno.test("chat: system prompt contains the injected catalog", async () => {
-  setEnv();
-  let sentSystem: unknown;
+function fakeClient(spec: StreamSpec): FakeClient {
+  let sent: Record<string, unknown> | undefined;
   const client = {
     messages: {
-      create: (params: { system: string }) => {
-        sentSystem = params.system;
-        return Promise.resolve(textResult("ок"));
+      stream: (params: Record<string, unknown>) => {
+        sent = params;
+        const listeners: Record<
+          string,
+          Array<(delta: string, snapshot: string) => void>
+        > = {};
+        const stream = {
+          on(
+            event: string,
+            listener: (delta: string, snapshot: string) => void,
+          ) {
+            (listeners[event] ??= []).push(listener);
+            return stream;
+          },
+          done: () => {
+            for (const chunk of spec.thinkingChunks ?? []) {
+              for (const listener of listeners["thinking"] ?? []) {
+                listener(chunk, chunk);
+              }
+            }
+            for (const chunk of spec.chunks ?? []) {
+              for (const listener of listeners["text"] ?? []) {
+                listener(chunk, chunk);
+              }
+            }
+            return spec.error ? Promise.reject(spec.error) : Promise.resolve();
+          },
+        };
+        return stream;
       },
     },
-  } as unknown as Anthropic;
+  };
+  return { client: client as unknown as Anthropic, params: () => sent };
+}
+
+interface SseEvent {
+  event: string;
+  data: Record<string, unknown>;
+}
+
+// Читаем все события стрима целиком: start() в сервере отрабатывает до конца
+async function readEvents(response: Response): Promise<SseEvent[]> {
+  const text = await response.text();
+  return text
+    .split("\n\n")
+    .filter((block) => block !== "")
+    .map((block) => {
+      let event = "";
+      let data = "";
+      for (const line of block.split("\n")) {
+        if (line.startsWith("event: ")) event = line.slice("event: ".length);
+        else if (line.startsWith("data: ")) data = line.slice("data: ".length);
+      }
+      return { event, data: JSON.parse(data) };
+    });
+}
+
+function textDeltas(events: SseEvent[]): string[] {
+  return events.filter((e) => e.event === "text").map((e) =>
+    e.data.delta as string
+  );
+}
+
+Deno.test("chat: stream params and system prompt with the injected catalog", async () => {
+  setEnv();
+  const fake = fakeClient({ chunks: ["ок"] });
   const response = await handleChatRequest(chatRequest(windowBody), {
-    client,
+    client: fake.client,
     // Каталог подменяем так же, как клиент SDK — базу не трогаем
     catalog: () => "beetroot | Свёкла | 1 кг | 59\u00A0₽ | остаток 40",
   });
-  assert.equal(response.status, 200);
-  const system = sentSystem as string;
+  const params = fake.params()!;
+  assert.equal(params.model, "test-model");
+  assert.equal(params.max_tokens, 8192);
+  assert.deepEqual(params.thinking, { type: "adaptive" });
+  assert.deepEqual(params.output_config, { effort: "low" });
+  assert.equal(params.temperature, 1.0);
+  assert.equal(params.top_p, 0.95);
+  assert.equal(params.top_k, 20);
+  const system = params.system as string;
   assert.ok(system.includes("beetroot | Свёкла"));
-  assert.ok(
-    system.startsWith(
-      "Вы помощник магазина продуктов «Лавка».",
-    ),
-  );
+  assert.ok(system.startsWith("Вы помощник магазина продуктов «Лавка»."));
   assert.ok(
     system.includes("Каталог (id | название | фасовка | цена | остаток):"),
   );
+  const events = await readEvents(response);
+  assert.deepEqual(
+    events.map((e) => e.event),
+    ["text", "done"],
+  );
 });
 
-Deno.test("chat: 200 with the joined reply without a marker reports cartError", async () => {
+Deno.test("chat: the marker split across chunks never reaches the buyer", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    { client: fakeClient(textResult("Молоко стоит 99 ₽")) },
+  const fake = fakeClient({
+    chunks: [
+      "Вот морковь.\nКОР",
+      'ЗИНА: [{"id": "carrots", "количество": 2}]',
+    ],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const deltas = textDeltas(events);
+  const joined = deltas.join("");
+  // Ни кусок маркера, ни что-либо после него, ни повтор символов
+  for (let len = 1; len <= 8; len++) {
+    const fragment = "КОРЗИНА:".slice(0, len);
+    assert.ok(!joined.includes(fragment), `fragment ${fragment} leaked`);
+  }
+  assert.equal(joined, "Вот морковь.\n");
+  const done = events.find((e) => e.event === "done")!;
+  assert.equal(done.data.reply, "Вот морковь.");
+  assert.deepEqual(done.data.cart, [
+    { id: "carrots", name: "Морковь", priceKopecks: 5500, qty: 2 },
+  ]);
+});
+
+Deno.test("chat: a long answer without the marker arrives in several text events", async () => {
+  setEnv();
+  const fake = fakeClient({
+    chunks: ["Молоко ", "стоит ", "99 ₽. ", "Приходите ещё."],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const deltas = textDeltas(events);
+  assert.ok(deltas.length > 1);
+  assert.deepEqual(
+    events.map((e) => e.event),
+    ["text", "text", "text", "text", "done"],
   );
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    reply: "Молоко стоит 99 ₽",
+  const done = events.find((e) => e.event === "done")!;
+  assert.deepEqual(done.data, {
+    reply: "Молоко стоит 99 ₽. Приходите ещё.",
     cartError: "Нет строки КОРЗИНА:",
   });
 });
 
-Deno.test("chat: 200 on max_tokens with text", async () => {
+Deno.test("chat: max_tokens with text still delivers the text and done", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    { client: fakeClient(textResult("Первая часть", "max_tokens")) },
-  );
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
+  // Стрим обрывается на середине: дельты уже были, ответ неполный
+  const fake = fakeClient({ chunks: ["Первая часть"] });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(textDeltas(events), ["Первая часть"]);
+  const done = events.find((e) => e.event === "done")!;
+  assert.deepEqual(done.data, {
     reply: "Первая часть",
     cartError: "Нет строки КОРЗИНА:",
   });
 });
 
-Deno.test("chat: 502 when the model returned no text", async () => {
+Deno.test("chat: thinking is sent once and its text never leaks", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    { client: fakeClient(textResult(null)) },
-  );
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), { error: "Помощник не ответил" });
+  const fake = fakeClient({
+    thinkingChunks: ["Сейчас посчитаю", " цену молока"],
+    chunks: ["99 ₽"],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const thinking = events.filter((e) => e.event === "thinking");
+  assert.equal(thinking.length, 1);
+  assert.deepEqual(thinking[0].data, {});
+  const raw = JSON.stringify(events);
+  assert.ok(!raw.includes("Сейчас посчитаю"));
+  assert.ok(!raw.includes("цену молока"));
+  assert.deepEqual(textDeltas(events), ["99 ₽"]);
 });
 
-Deno.test("chat: 504 on SDK timeout", async () => {
+Deno.test("chat: an empty answer ends with the not-answered error", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    {
-      client: fakeClient(
-        null,
-        new Anthropic.APIConnectionTimeoutError({ message: "timed out" }),
-      ),
-    },
-  );
-  assert.equal(response.status, 504);
-  assert.deepEqual(await response.json(), {
-    error: "Помощник не успел ответить",
+  const fake = fakeClient({});
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(events, [{
+    event: "error",
+    data: { error: "Помощник не ответил" },
+  }]);
+});
+
+Deno.test("chat: SDK timeout ends with the too-slow error", async () => {
+  setEnv();
+  const fake = fakeClient({
+    chunks: ["начало ответа"],
+    error: new Anthropic.APIConnectionTimeoutError({ message: "timed out" }),
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const last = events[events.length - 1];
+  assert.deepEqual(last, {
+    event: "error",
+    data: { error: "Помощник не успел ответить" },
   });
 });
 
-Deno.test("chat: 502 when the server is unreachable", async () => {
+Deno.test("chat: an unreachable server ends with the unavailable error", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    {
-      client: fakeClient(
-        null,
-        new Anthropic.APIConnectionError({ message: "refused" }),
-      ),
-    },
+  const fake = fakeClient({
+    error: new Anthropic.APIConnectionError({ message: "refused" }),
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(
+    events,
+    [{ event: "error", data: { error: "Помощник недоступен" } }],
   );
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
 });
 
 Deno.test("chat: 400 on invalid bodies", async () => {
@@ -149,7 +273,7 @@ Deno.test("chat: 400 on invalid bodies", async () => {
   for (const body of cases) {
     const response = await handleChatRequest(
       chatRequest(body),
-      { client: fakeClient(textResult("не должно вызваться")) },
+      { client: fakeClient({}).client },
     );
     assert.equal(response.status, 400, JSON.stringify(body));
     const data = await response.json();
@@ -177,34 +301,35 @@ Deno.test("chat: 503 when environment variables are missing", async () => {
   });
 });
 
-Deno.test("chat: 200 with reply and cart for a faked answer with a marker", async () => {
+Deno.test("chat: an empty cart array produces done without the cart key", async () => {
   setEnv();
-  const response = await handleChatRequest(
-    chatRequest(windowBody),
-    {
-      client: fakeClient(
-        textResult(
-          'Вот морковь.\nКОРЗИНА: [{"id": "carrots", "количество": 2}]',
-        ),
-      ),
-    },
-  );
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    reply: "Вот морковь.",
-    cart: [
-      { id: "carrots", name: "Морковь", priceKopecks: 5500, qty: 2 },
-    ],
+  const fake = fakeClient({
+    chunks: ["Всё готово.\nКОРЗИНА: []"],
   });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+  });
+  const events = await readEvents(response);
+  const done = events.find((e) => e.event === "done")!;
+  assert.deepEqual(done.data, { reply: "Всё готово." });
+  assert.ok(!("cart" in done.data));
 });
 
-Deno.test("chat: route handler with real env and nothing listening on port 9 gives 502", async () => {
+Deno.test("chat: route handler with real env streams the unavailable error", async () => {
   // Nada не инжектируем: настоящий SDK, настоящий env, порт 9, где никто не слушает
   setEnv();
   const ctx = { req: chatRequest(windowBody) } as Parameters<
     typeof handler.POST
   >[0];
   const response = await handler.POST(ctx);
-  assert.equal(response.status, 502);
-  assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
+  assert.equal(response.status, 200);
+  assert.ok(
+    (response.headers.get("content-type") ?? "").startsWith(
+      "text/event-stream",
+    ),
+  );
+  assert.deepEqual(
+    await readEvents(response),
+    [{ event: "error", data: { error: "Помощник недоступен" } }],
+  );
 });

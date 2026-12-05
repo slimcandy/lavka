@@ -5,8 +5,8 @@ import type { CartLine } from "../lib/cart.ts";
 import { addMany } from "../lib/cart.ts";
 import { cart } from "./cart-store.ts";
 
-// Клиент сдаётся через 65 с: чуть больше, чем 60 с таймаут внутри SDK
-const TIMEOUT_MS = 65_000;
+// Клиент сдаётся через 130 с: чуть больше, чем 120 с таймаут внутри SDK
+const TIMEOUT_MS = 130_000;
 
 interface ChatMessage {
   role: "user" | "assistant";
@@ -28,6 +28,10 @@ export default function ChatWindow() {
   const [history, setHistory] = useState<DisplayEntry[]>([]);
   const [input, setInput] = useState("");
   const [waiting, setWaiting] = useState(false);
+  // Модель задумалась: строка ожидания меняется, это статус, а не сообщение
+  const [thinking, setThinking] = useState(false);
+  // Неотправленный ответ, который растёт по мере генерации; null — его нет
+  const [draft, setDraft] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const openButtonRef = useRef<HTMLButtonElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -53,6 +57,8 @@ export default function ChatWindow() {
     setHistory((prev) => [...prev, { role: "user", content: text }]);
     setInput("");
     setWaiting(true);
+    setThinking(false);
+    setDraft("");
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -64,27 +70,66 @@ export default function ChatWindow() {
         body: JSON.stringify({ messages: sent }),
         signal: controller.signal,
       });
-      const data = await response.json();
-      if (!response.ok) {
+      // Ошибки запроса (400, 503) приходят всё так же обычным JSON
+      if (!response.ok || !response.body) {
+        const data = await response.json();
+        setDraft(null);
         showError(
           typeof data?.error === "string" ? data.error : "Неизвестная ошибка",
         );
-      } else {
-        const reply: string = data.reply;
-        const entry: DisplayEntry = { role: "assistant", content: reply };
-        if (Array.isArray(data.cart)) {
-          entry.cart = data.cart;
-        } else if (typeof data.cartError === "string") {
-          entry.cartFailed = true;
+        return;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let gap: number;
+        while ((gap = buffer.indexOf("\n\n")) !== -1) {
+          const block = buffer.slice(0, gap);
+          buffer = buffer.slice(gap + 2);
+          handleSseEvent(block);
         }
-        setHistory((prev) => [...prev, entry]);
       }
     } catch {
       // Сюда приходит и abort по таймауту, и обрыв соединения
+      setDraft(null);
       showError("Помощник не успел ответить");
     } finally {
       clearTimeout(timer);
       setWaiting(false);
+      setDraft(null);
+    }
+  }
+
+  // Разбор одного события SSE вида «event: …\ndata: …»: состояние окна меняем здесь
+  function handleSseEvent(block: string) {
+    let name = "";
+    let data = "";
+    for (const line of block.split("\n")) {
+      if (line.startsWith("event: ")) name = line.slice("event: ".length);
+      else if (line.startsWith("data: ")) data = line.slice("data: ".length);
+    }
+    const payload = data === "" ? {} : JSON.parse(data);
+    if (name === "thinking") {
+      setThinking(true);
+    } else if (name === "text") {
+      setDraft((prev) => (prev ?? "") + payload.delta);
+    } else if (name === "done") {
+      const entry: DisplayEntry = { role: "assistant", content: payload.reply };
+      if (Array.isArray(payload.cart)) {
+        entry.cart = payload.cart;
+      } else if (typeof payload.cartError === "string") {
+        entry.cartFailed = true;
+      }
+      setDraft(null);
+      setHistory((prev) => [...prev, entry]);
+    } else if (name === "error") {
+      // Незаконченный ответ убираем, показываем ошибку
+      setDraft(null);
+      showError(typeof payload.error === "string" ? payload.error : "Ошибка");
     }
   }
 
@@ -212,9 +257,14 @@ export default function ChatWindow() {
                 )}
               </div>
             ))}
+            {draft !== null && draft !== "" && (
+              <div class="mr-8 whitespace-pre-line rounded-lg bg-gray-200 px-3 py-2 text-sm dark:bg-gray-800">
+                {draft}
+              </div>
+            )}
             {waiting && (
               <p class="text-sm text-gray-600 dark:text-gray-400">
-                Помощник печатает…
+                {thinking ? "Собираю корзину…" : "Помощник печатает…"}
               </p>
             )}
           </div>
