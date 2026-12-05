@@ -23,6 +23,25 @@ export function addToCart(
 }
 
 // Количество 0 удаляет позицию из корзины
+// Складывает сразу несколько позиций: существующая строка растёт на qty, новая добавляется
+export function addMany(
+  lines: CartLine[],
+  items: CartLine[],
+): CartLine[] {
+  let next = lines;
+  for (const item of items) {
+    const existing = next.find((line) => line.id === item.id);
+    if (existing) {
+      next = next.map((line) =>
+        line.id === item.id ? { ...line, qty: line.qty + item.qty } : line
+      );
+    } else {
+      next = [...next, item];
+    }
+  }
+  return next;
+}
+
 export function setQty(lines: CartLine[], id: string, qty: number): CartLine[] {
   const next = qty < 0 ? 0 : qty;
   if (next === 0) return lines.filter((line) => line.id !== id);

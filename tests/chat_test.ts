@@ -68,14 +68,17 @@ Deno.test("chat: system prompt contains the injected catalog", async () => {
   );
 });
 
-Deno.test("chat: 200 with the joined reply", async () => {
+Deno.test("chat: 200 with the joined reply without a marker reports cartError", async () => {
   setEnv();
   const response = await handleChatRequest(
     chatRequest(windowBody),
     { client: fakeClient(textResult("Молоко стоит 99 ₽")) },
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { reply: "Молоко стоит 99 ₽" });
+  assert.deepEqual(await response.json(), {
+    reply: "Молоко стоит 99 ₽",
+    cartError: "Нет строки КОРЗИНА:",
+  });
 });
 
 Deno.test("chat: 200 on max_tokens with text", async () => {
@@ -85,7 +88,10 @@ Deno.test("chat: 200 on max_tokens with text", async () => {
     { client: fakeClient(textResult("Первая часть", "max_tokens")) },
   );
   assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), { reply: "Первая часть" });
+  assert.deepEqual(await response.json(), {
+    reply: "Первая часть",
+    cartError: "Нет строки КОРЗИНА:",
+  });
 });
 
 Deno.test("chat: 502 when the model returned no text", async () => {
@@ -168,6 +174,27 @@ Deno.test("chat: 503 when environment variables are missing", async () => {
   assert.deepEqual(await response.json(), {
     error:
       "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL и LAVKA_API_KEY",
+  });
+});
+
+Deno.test("chat: 200 with reply and cart for a faked answer with a marker", async () => {
+  setEnv();
+  const response = await handleChatRequest(
+    chatRequest(windowBody),
+    {
+      client: fakeClient(
+        textResult(
+          'Вот морковь.\nКОРЗИНА: [{"id": "carrots", "количество": 2}]',
+        ),
+      ),
+    },
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), {
+    reply: "Вот морковь.",
+    cart: [
+      { id: "carrots", name: "Морковь", priceKopecks: 5500, qty: 2 },
+    ],
   });
 });
 

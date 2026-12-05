@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { BubbleIcon, CrossIcon, PlaneIcon } from "../components/icons.tsx";
+import { cartLineText } from "../lib/cart-reply.ts";
+import type { CartLine } from "../lib/cart.ts";
+import { addMany } from "../lib/cart.ts";
+import { cart } from "./cart-store.ts";
 
 // Клиент сдаётся через 65 с: чуть больше, чем 60 с таймаут внутри SDK
 const TIMEOUT_MS = 65_000;
@@ -12,6 +16,11 @@ interface ChatMessage {
 // Ошибки показываем в окне, но в историю для модели не отправляем
 interface DisplayEntry extends ChatMessage {
   isError?: boolean;
+  cart?: CartLine[];
+  // Показываем покупателю только серую строку, причина остаётся в ответе сервера
+  cartFailed?: boolean;
+  // Корзина уже добавлена на витрину: кнопка выключена и надписана
+  cartAdded?: boolean;
 }
 
 export default function ChatWindow() {
@@ -62,7 +71,13 @@ export default function ChatWindow() {
         );
       } else {
         const reply: string = data.reply;
-        setHistory((prev) => [...prev, { role: "assistant", content: reply }]);
+        const entry: DisplayEntry = { role: "assistant", content: reply };
+        if (Array.isArray(data.cart)) {
+          entry.cart = data.cart;
+        } else if (typeof data.cartError === "string") {
+          entry.cartFailed = true;
+        }
+        setHistory((prev) => [...prev, entry]);
       }
     } catch {
       // Сюда приходит и abort по таймауту, и обрыв соединения
@@ -79,11 +94,18 @@ export default function ChatWindow() {
     ) => [...prev, { role: "assistant", content: text, isError: true }]);
   }
 
-  // История для модели: без ошибок, только user/assistant
+  // История для модели: без ошибок и корзин, только роль и текст ответа
   function historyToModel(): ChatMessage[] {
     return history
       .filter((entry) => !entry.isError)
       .map((entry) => ({ role: entry.role, content: entry.content }));
+  }
+
+  function addSuggestedCart(entry: DisplayEntry, index: number) {
+    cart.value = addMany(cart.value, entry.cart ?? []);
+    setHistory((prev) =>
+      prev.map((item, i) => i === index ? { ...item, cartAdded: true } : item)
+    );
   }
 
   return (
@@ -145,13 +167,49 @@ export default function ChatWindow() {
             {history.map((entry, index) => (
               <div
                 key={index}
-                class={entry.role === "user"
-                  ? "ml-8 rounded-lg bg-emerald-700 px-3 py-2 text-sm text-white"
-                  : entry.isError
-                  ? "mr-8 rounded-lg border border-red-600 px-3 py-2 text-sm text-red-600 dark:text-red-400"
-                  : "mr-8 rounded-lg bg-gray-200 px-3 py-2 text-sm dark:bg-gray-800"}
+                class={`${
+                  entry.role === "user"
+                    ? "ml-8 rounded-lg bg-emerald-700 px-3 py-2 text-white"
+                    : entry.isError
+                    ? "mr-8 rounded-lg border border-red-600 px-3 py-2 text-red-600 dark:text-red-400"
+                    : "mr-8 rounded-lg bg-gray-200 px-3 py-2 dark:bg-gray-800"
+                } whitespace-pre-line text-sm`}
               >
                 {entry.content}
+                {entry.cartFailed && (
+                  <p class="mt-1 text-sm text-gray-500 dark:text-gray-400">
+                    Корзину собрать не получилось, уточните запрос.
+                  </p>
+                )}
+                {entry.cart && (
+                  <div class="mt-2 space-y-1">
+                    <ul class="text-sm">
+                      {entry.cart.map((line) => (
+                        <li key={line.id}>{cartLineText(line)}</li>
+                      ))}
+                    </ul>
+                    {entry.cartAdded
+                      ? (
+                        <button
+                          type="button"
+                          disabled
+                          class="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-medium text-white disabled:opacity-70"
+                        >
+                          В корзине ✓
+                        </button>
+                      )
+                      : (
+                        <button
+                          type="button"
+                          data-testid="chat-add-cart"
+                          class="rounded-lg bg-emerald-700 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-800 focus-visible:ring-2 focus-visible:ring-emerald-700"
+                          onClick={() => addSuggestedCart(entry, index)}
+                        >
+                          Положить в корзину
+                        </button>
+                      )}
+                  </div>
+                )}
               </div>
             ))}
             {waiting && (

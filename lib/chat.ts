@@ -4,6 +4,8 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { z } from "zod";
 import { catalogText, systemPrompt } from "./catalog.ts";
+import { getProducts } from "./db.ts";
+import { parseCartReply } from "./cart-reply.ts";
 
 const MESSAGE_LIMIT = 40;
 const CONTENT_MAX = 2000;
@@ -49,7 +51,12 @@ export interface ChatDeps {
 
 function json(
   status: number,
-  body: { error?: string; reply?: string },
+  body: {
+    error?: string;
+    reply?: string;
+    cart?: unknown;
+    cartError?: string;
+  },
 ): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -113,7 +120,11 @@ export async function handleChatRequest(
       .join("\n");
     // Пустой ответ — 502, даже если причина в stop_reason "max_tokens"
     if (reply.trim() === "") return json(502, { error: "Помощник не ответил" });
-    return json(200, { reply });
+    const parsed = parseCartReply(reply, getProducts());
+    return json(
+      200,
+      "cart" in parsed ? { reply: parsed.reply, cart: parsed.cart } : parsed,
+    );
   } catch (error) {
     if (error instanceof Anthropic.APIConnectionTimeoutError) {
       return json(504, { error: "Помощник не успел ответить" });
