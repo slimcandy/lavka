@@ -1,0 +1,78 @@
+{
+  "nodeModulesDir": "manual",
+  "tasks": {
+    "seed": "deno run -A data/seed.ts",
+    "dev": "OTEL_DENO=true vite",
+    "build": "vite build",
+    "start": "deno serve -A --port 5174 _fresh/server.js",
+    "check": "deno task check:fast && deno task check:full",
+    "check:fast": "deno fmt --check . && deno lint .",
+    "check:full": "deno check . .pi/extensions/ && deno task build && deno test -A",
+    "hooks": "deno run -A npm:lefthook install"
+  },
+  "fmt": {
+    "exclude": [
+      "static/products",
+      "AGENTS.md",
+      "README.md"
+    ],
+    "proseWrap": "preserve"
+  },
+  "lint": {
+    "rules": {
+      "tags": [
+        "fresh",
+        "recommended"
+      ]
+    }
+  },
+  "exclude": [
+    "**/_fresh/*"
+  ],
+  "imports": {
+    "@/": "./",
+    "fresh": "jsr:@fresh/core@^2.3.3",
+    "preact": "npm:preact@^10.29.1",
+    "@preact/signals": "npm:@preact/signals@^2.9.0",
+    "@fresh/plugin-vite": "jsr:@fresh/plugin-vite@^1.1.2",
+    "vite": "npm:vite@^7.1.3",
+    "@types/babel__core": "npm:@types/babel__core@^7.20.5",
+    "tailwindcss": "npm:tailwindcss@^4.1.10",
+    "@tailwindcss/vite": "npm:@tailwindcss/vite@^4.1.12",
+    "@anthropic-ai/sdk": "npm:@anthropic-ai/sdk@1",
+    "zod": "npm:zod@4",
+    "@types/node": "npm:@types/node@24",
+    "npm:lefthook": "npm:lefthook@2.2.4",
+    "@earendil-works/pi-coding-agent": "npm:@earendil-works/pi-coding-agent@1.8.0"
+  },
+  "compilerOptions": {
+    "lib": [
+      "dom",
+      "dom.asynciterable",
+      "dom.iterable",
+      "deno.ns"
+    ],
+    "jsx": "precompile",
+    "jsxImportSource": "preact",
+    "jsxPrecompileSkipElements": [
+      "a",
+      "img",
+      "source",
+      "body",
+      "html",
+      "head",
+      "title",
+      "meta",
+      "script",
+      "link",
+      "style",
+      "base",
+      "noscript",
+      "template"
+    ],
+    "types": [
+      "vite/client",
+      "node"
+    ]
+  }
+}
