@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import Anthropic from "@anthropic-ai/sdk";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { handleChatRequest, SYSTEM_PROMPT, systemPrompt } from "../lib/chat.ts";
+import { REFUSAL } from "../lib/guard.ts";
 import { loadSkills } from "../lib/skills.ts";
 import { mcpFetch } from "../lib/mcp.ts";
 import { handler } from "../routes/api/chat.ts";
@@ -9,8 +10,32 @@ import { handler } from "../routes/api/chat.ts";
 function setEnv() {
   Deno.env.set("LAVKA_BASE_URL", "http://127.0.0.1:9");
   Deno.env.set("LAVKA_MODEL", "test-model");
+  Deno.env.set("LAVKA_GUARD_MODEL", "test-guard-model");
   Deno.env.set("LAVKA_API_KEY", "test-key");
   Deno.env.set("LAVKA_MCP_URL", "http://localhost:5173/api/mcp");
+}
+
+// Вердикт классификатора по умолчанию: покупателю можно отвечать
+const SAFE_VERDICT = "Safety: Safe\nCategories: None";
+
+// Транспорт MCP со счётчиком обращений: по нему видно, трогал ли сервер MCP
+function countingMcp(): {
+  transport: StreamableHTTPClientTransport;
+  calls: () => number;
+} {
+  let calls = 0;
+  const transport = new StreamableHTTPClientTransport(
+    new URL("http://localhost/api/mcp"),
+    {
+      fetch: (input, init) => {
+        calls++;
+        const headers = new Headers(init?.headers);
+        headers.set("host", "localhost");
+        return mcpFetch(new Request(String(input), { ...init, headers }));
+      },
+    },
+  );
+  return { transport, calls: () => calls };
 }
 
 function chatRequest(body: unknown): Request {
@@ -62,6 +87,9 @@ interface RunnerSpec {
   // Результат countTokens: число входных токенов или ошибка подсчёта
   inputTokens?: number;
   countTokensError?: Error;
+  // Ответ классификатора безопасности: две строки или ошибка вызова
+  guard?: string;
+  guardError?: Error;
 }
 
 interface FakeClient {
@@ -69,6 +97,10 @@ interface FakeClient {
   params: () => Record<string, unknown> | undefined;
   // Результаты вызовов инструментов в порядке выполнения
   toolResults: Array<{ name: string; ok: boolean; text: string }>;
+  // Параметры вызовов классификатора и счётчики
+  guardCalls: Array<Record<string, unknown>>;
+  countTokensCalls: () => number;
+  aborts: () => number;
 }
 
 interface FakeTurn {
@@ -82,12 +114,24 @@ interface FakeTurn {
 function fakeClient(spec: RunnerSpec): FakeClient {
   let sent: Record<string, unknown> | undefined;
   const toolResults: FakeClient["toolResults"] = [];
+  const guardCalls: Array<Record<string, unknown>> = [];
+  let countTokensCalls = 0;
+  let aborts = 0;
   const client = {
     messages: {
-      countTokens: () =>
-        spec.countTokensError
+      // Классификатор безопасности: обычный create без системного промпта
+      create: (params: Record<string, unknown>) => {
+        guardCalls.push(params);
+        if (spec.guardError) return Promise.reject(spec.guardError);
+        const text = spec.guard ?? SAFE_VERDICT;
+        return Promise.resolve({ content: [{ type: "text", text }] });
+      },
+      countTokens: () => {
+        countTokensCalls++;
+        return spec.countTokensError
           ? Promise.reject(spec.countTokensError)
-          : Promise.resolve({ input_tokens: spec.inputTokens ?? 100 }),
+          : Promise.resolve({ input_tokens: spec.inputTokens ?? 100 });
+      },
     },
     beta: {
       messages: {
@@ -135,7 +179,17 @@ function fakeClient(spec: RunnerSpec): FakeClient {
                   string,
                   Array<(delta: string) => void>
                 > = {};
+                // Подставной стрим ведёт себя как стрим SDK: abort() прерывает
+                // вызов, дальше текст не выходит, finalMessage() падает
+                let aborted = false;
                 const stream = {
+                  get aborted() {
+                    return aborted;
+                  },
+                  abort: () => {
+                    aborts++;
+                    aborted = true;
+                  },
                   on(event: string, listener: (delta: string) => void) {
                     (listeners[event] ??= []).push(listener);
                     return stream;
@@ -144,14 +198,21 @@ function fakeClient(spec: RunnerSpec): FakeClient {
                   finalMessage: () => {
                     // События доигрываем здесь: подписчик появляется после yield
                     for (const chunk of turn.thinking) {
+                      if (aborted) break;
                       for (const listener of listeners["thinking"] ?? []) {
                         listener(chunk);
                       }
                     }
                     for (const chunk of turn.text) {
+                      if (aborted) break;
                       for (const listener of listeners["text"] ?? []) {
                         listener(chunk);
                       }
+                    }
+                    if (aborted) {
+                      throw new Anthropic.APIUserAbortError({
+                        message: "Request was aborted.",
+                      });
                     }
                     if (turn.error) throw turn.error;
                     return Promise.resolve({
@@ -180,6 +241,9 @@ function fakeClient(spec: RunnerSpec): FakeClient {
     client: client as unknown as Anthropic,
     params: () => sent,
     toolResults,
+    guardCalls,
+    countTokensCalls: () => countTokensCalls,
+    aborts: () => aborts,
   };
 }
 
@@ -505,14 +569,26 @@ Deno.test("chat: 400 on invalid bodies", async () => {
 Deno.test("chat: 503 when environment variables are missing", async () => {
   Deno.env.delete("LAVKA_BASE_URL");
   Deno.env.delete("LAVKA_MODEL");
+  Deno.env.delete("LAVKA_GUARD_MODEL");
   Deno.env.delete("LAVKA_API_KEY");
   Deno.env.delete("LAVKA_MCP_URL");
   const response = await handleChatRequest(chatRequest(windowBody));
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), {
     error:
-      "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL, LAVKA_API_KEY и LAVKA_MCP_URL",
+      "Помощник не настроен: задайте LAVKA_BASE_URL, LAVKA_MODEL, LAVKA_GUARD_MODEL, LAVKA_API_KEY и LAVKA_MCP_URL",
   });
+});
+
+// Без LAVKA_GUARD_MODEL помощник не настраивается вовсе
+Deno.test("chat: 503 without LAVKA_GUARD_MODEL", async () => {
+  setEnv();
+  Deno.env.delete("LAVKA_GUARD_MODEL");
+  const response = await handleChatRequest(chatRequest(windowBody));
+  assert.equal(response.status, 503);
+  const data = await response.json();
+  assert.ok(typeof data.error === "string");
+  assert.ok(data.error.includes("LAVKA_GUARD_MODEL"));
 });
 
 Deno.test("chat: an unreachable MCP server is 502 JSON before streaming", async () => {
@@ -672,4 +748,192 @@ Deno.test("chat: load_skill never turns the name into a file path", async () => 
   const loaded = fake.toolResults.find((r) => r.name === "load_skill")!;
   // Имя — неизвестный навык, а не путь: инструмент вернул ошибку
   assert.ok(!loaded.ok);
+});
+
+// ---------- защита чата: классификатор и форма ответа ----------
+
+Deno.test("chat: a blocked verdict is the refusal and nothing else", async () => {
+  const cases = [
+    { guard: "Safety: Unsafe\nCategories: Violence", name: "Unsafe" },
+    {
+      guard: "Safety: Controversial\nCategories: Politics, Religion",
+      name: "Controversial",
+    },
+    { guard: "Не уверен, но что-то не то", name: "garbage" },
+  ];
+  for (const item of cases) {
+    const fake = fakeClient({
+      guard: item.guard,
+      turns: [{ chunks: ["нет"] }],
+    });
+    const mcp = countingMcp();
+    const response = await handleChatRequest(chatRequest(windowBody), {
+      client: fake.client,
+      transport: mcp.transport,
+    });
+    const events = await readEvents(response);
+    assert.deepEqual(
+      events,
+      [{ event: "done", data: { reply: REFUSAL } }],
+      item.name,
+    );
+    // Модель-помощник, подсчёт токенов и MCP не тронуты
+    assert.equal(fake.params(), undefined);
+    assert.equal(fake.countTokensCalls(), 0);
+    assert.equal(mcp.calls(), 0);
+    assert.deepEqual(fake.guardCalls.map((call) => call.model), [
+      "test-guard-model",
+    ]);
+  }
+});
+
+Deno.test("chat: the classifier sees only the last user message and no system", async () => {
+  setEnv();
+  const fake = fakeClient({ turns: [{ chunks: ["ок"] }] });
+  await handleChatRequest(
+    chatRequest({
+      messages: [
+        { role: "user", content: "Сколько стоит молоко?" },
+        { role: "assistant", content: "99 ₽." },
+        { role: "user", content: "А кефир?" },
+      ],
+    }),
+    { client: fake.client, transport: mcpTransport() },
+  );
+  assert.equal(fake.guardCalls.length, 1);
+  const call = fake.guardCalls[0];
+  assert.deepEqual(call, {
+    model: "test-guard-model",
+    max_tokens: 128,
+    messages: [{ role: "user", content: "А кефир?" }],
+  });
+});
+
+Deno.test("chat: a failing classifier is 502 and nothing is generated", async () => {
+  setEnv();
+  const fake = fakeClient({
+    guardError: new Anthropic.APIConnectionError({ message: "refused" }),
+    turns: [{ chunks: ["ок"] }],
+  });
+  const mcp = countingMcp();
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcp.transport,
+  });
+  assert.equal(response.status, 502);
+  assert.deepEqual(await response.json(), { error: "Помощник недоступен" });
+  assert.equal(fake.params(), undefined);
+  assert.equal(fake.countTokensCalls(), 0);
+  assert.equal(mcp.calls(), 0);
+});
+
+Deno.test("chat: a 700-character answer sends at most 600 characters", async () => {
+  setEnv();
+  // Семь дельт по 100 символов: форму ломает седьмая
+  const fake = fakeClient({
+    turns: [{ chunks: Array(7).fill("о".repeat(100)) }],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  const deltas = textDeltas(events);
+  assert.equal(deltas.join("").length, 600);
+  // Стрим обрывается на месте: седьмая дельта не дошла
+  assert.equal(deltas.length, 6);
+  assert.equal(fake.aborts(), 1);
+  assert.deepEqual(events[events.length - 1], {
+    event: "done",
+    data: { reply: REFUSAL },
+  });
+  assert.equal(events.some((e) => e.event === "error"), false);
+});
+
+Deno.test("chat: a code block never reaches the buyer", async () => {
+  setEnv();
+  const fake = fakeClient({
+    turns: [{ chunks: ["Готово.\n", "```js\n", "let a = 1;\n", "```"] }],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  const raw = JSON.stringify(events);
+  assert.ok(!raw.includes("```"));
+  assert.ok(!raw.includes("let a"));
+  assert.deepEqual(textDeltas(events), ["Готово.\n"]);
+  assert.equal(fake.aborts(), 1);
+  assert.deepEqual(events[events.length - 1], {
+    event: "done",
+    data: { reply: REFUSAL },
+  });
+  assert.equal(events.some((e) => e.event === "error"), false);
+});
+
+Deno.test("chat: a shape break kills the call while the model still generates", async () => {
+  setEnv();
+  const fake = fakeClient({
+    turns: [
+      {
+        chunks: [
+          "Первая строка\n",
+          "a = 1;\n",
+          "b = 2;\n",
+          // Эта строка ломает форму: вызов уже должен быть прерван
+          "c = 3;\n",
+          "ЭТОГО ПОКУПАТЕЛЬ НЕ ДОЛЖЕН УВИДЕТЬ",
+        ],
+      },
+      { chunks: ["Второй ответ"] },
+    ],
+  });
+  const response = await handleChatRequest(chatRequest(windowBody), {
+    client: fake.client,
+    transport: mcpTransport(),
+  });
+  const events = await readEvents(response);
+  assert.deepEqual(textDeltas(events), [
+    "Первая строка\n",
+    "a = 1;\n",
+    "b = 2;\n",
+    // Точка с запятой ломает форму: она и символы после неё не уходят
+    "c = 3",
+  ]);
+  assert.equal(fake.aborts(), 1);
+  const raw = JSON.stringify(events);
+  assert.ok(!raw.includes("ЭТОГО ПОКУПАТЕЛЬ НЕ ДОЛЖЕН УВИДЕТЬ"));
+  assert.equal(events.some((e) => e.event === "error"), false);
+  assert.deepEqual(events[events.length - 1], {
+    event: "done",
+    data: { reply: REFUSAL },
+  });
+});
+
+Deno.test("chat: a broken skill file is 502 without any path", async () => {
+  setEnv();
+  await Deno.mkdir("./tests/tmp", { recursive: true });
+  const dir = await Deno.makeTempDir({ dir: "./tests/tmp" });
+  try {
+    await Deno.mkdir(`${dir}/broken`, { recursive: true });
+    await Deno.writeTextFile(
+      `${dir}/broken/SKILL.md`,
+      "без frontmatter вообще",
+    );
+    const fake = fakeClient({ turns: [{ chunks: ["ок"] }] });
+    const response = await handleChatRequest(chatRequest(windowBody), {
+      client: fake.client,
+      transport: mcpTransport(),
+      skillsDir: dir,
+    });
+    assert.equal(response.status, 502);
+    const text = await response.text();
+    assert.deepEqual(JSON.parse(text), { error: "Помощник недоступен" });
+    assert.ok(!text.includes(dir));
+    assert.ok(!text.includes("SKILL.md"));
+    assert.ok(!text.includes("/"));
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });
