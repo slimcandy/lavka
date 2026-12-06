@@ -4,9 +4,14 @@
 
 Сейчас в репозитории каркас сайта: каталог из 30 товаров, корзина, окно чата и страница с авторами фото. Чат отвечает через модель, но каталога ещё не знает.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/site-dark.png">
+  <img src="docs/site-light.png" alt="Витрина «Лавки»: каталог, корзина и кнопка помощника">
+</picture>
+
 ## Требования
 
-- Mac с Apple Silicon и 64 ГБ памяти
+- Mac с Apple Silicon. Замеры курса сделаны на Mac mini M4 Pro с 64 ГБ памяти; если памяти меньше, возьмите модель поменьше
 - [Deno 2](https://deno.com)
 - [oMLX](https://github.com/jundot/omlx) с моделью Qwen4-35B-A3B на `http://127.0.0.1:8000`
 - Агент для кода [pi](https://pi.dev)
