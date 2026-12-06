@@ -6,7 +6,7 @@
 
 ## Требования
 
-- Mac с Apple Silicon и 64 ГБ памяти
+- Mac с Apple Silicon. Замеры курса сделаны на Mac mini M4 Pro с 64 ГБ памяти; если памяти меньше, возьмите модель поменьше
 - [Deno 2](https://deno.com)
 - [oMLX](https://github.com/jundot/omlx) с моделью Qwen4-35B-A3B на `http://127.0.0.1:8000`
 - Агент для кода [pi](https://pi.dev)
